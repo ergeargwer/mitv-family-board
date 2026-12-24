@@ -4,14 +4,6 @@
   const STORAGE_KEYS = {
     CONFIG: 'mitv_board_gh_config_v1',
     LOCAL_DATA: 'mitv_board_local_data_v1',
-    LAST_AUTHOR: 'mitv_board_last_author_v1',
-  };
-
-  const EMOJI_CATEGORIES = {
-    common: ['❤️', '😊', '👍', '🎉', '🏠', '📺', '🙏', '✨', '🔥', '👏', '💪', '🌟', '🥳', '💐', '🎈', '🫶'],
-    food: ['🍲', '🍚', '🍜', '🍕', '🍔', '🍣', '🥟', '🍰', '🍎', '🍓', '☕', '🧋', '🍺', '🥗', '🍳', '🥐'],
-    life: ['⏰', '📅', '🚗', '☔', '☀️', '🌙', '🛒', '💊', '📦', '🔑', '🧹', '🐶', '🐱', '🎵', '📌', '✅'],
-    faces: ['😄', '😁', '😂', '🥰', '😍', '🤩', '😋', '😎', '😴', '🤔', '😅', '😢', '😮', '🤗', '🤭', '😉'],
   };
 
   const MAX_IMAGE_DIM = 1280;
@@ -23,17 +15,13 @@
   let remoteFileSha = null;
   let pendingImage = null; // { dataUrl, base64, origSize, compressedSize, ext }
 
-  // DOM elements
+  // DOM
   const modeBadge = document.getElementById('modeBadge');
   const refreshBtn = document.getElementById('refreshBtn');
   const settingsBtn = document.getElementById('settingsBtn');
   const messageForm = document.getElementById('messageForm');
-  const authorInput = document.getElementById('authorInput');
-  const authorChips = document.getElementById('authorChips');
   const messageInput = document.getElementById('messageInput');
   const charCount = document.getElementById('charCount');
-  const emojiGrid = document.getElementById('emojiGrid');
-  const emojiTabs = document.querySelectorAll('.emoji-tab');
   const dropZone = document.getElementById('dropZone');
   const imageInput = document.getElementById('imageInput');
   const imagePreviewBox = document.getElementById('imagePreviewBox');
@@ -99,7 +87,7 @@
     if (Number.isNaN(d.getTime())) return iso;
     const weekdays = ['日', '一', '二', '三', '四', '五', '六'];
     const pad = (n) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} (週${weekdays[d.getDay()]}) ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    return `${d.getMonth() + 1}/${d.getDate()} (週${weekdays[d.getDay()]}) ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
   let toastTimer = null;
@@ -107,7 +95,7 @@
     toastEl.textContent = msg;
     toastEl.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2800);
+    toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2600);
   }
 
   function setStatus(msg, isError = false) {
@@ -170,13 +158,13 @@
 
   function updateModeBadge() {
     if (isGitHubWritable()) {
-      modeBadge.textContent = `☁️ GitHub 已連線 (${config.owner}/${config.repo})`;
+      modeBadge.textContent = '☁️ 已連線 GitHub';
       modeBadge.className = 'badge badge-github';
     } else if (isGitHubReadable()) {
-      modeBadge.textContent = `👁️ GitHub 唯讀 (${config.owner}/${config.repo})`;
+      modeBadge.textContent = '👁️ 唯讀（請填 Token）';
       modeBadge.className = 'badge badge-readonly';
     } else {
-      modeBadge.textContent = '🧪 本機預覽模式';
+      modeBadge.textContent = '🧪 本機預覽';
       modeBadge.className = 'badge badge-local';
     }
   }
@@ -207,7 +195,7 @@
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
       const detail = errBody.message || `HTTP ${res.status}`;
-      throw new Error(`GitHub API 失敗：${detail}`);
+      throw new Error(`GitHub 同步失敗：${detail}`);
     }
     return res.json();
   }
@@ -215,8 +203,7 @@
   async function fetchRemoteBoard() {
     const data = await ghRequest(`docs/messages.json?ref=${encodeURIComponent(config.branch)}&_=${Date.now()}`);
     remoteFileSha = data.sha;
-    const jsonStr = base64ToUtf8(data.content);
-    return JSON.parse(jsonStr);
+    return JSON.parse(base64ToUtf8(data.content));
   }
 
   async function saveRemoteBoard(nextData, commitMsg) {
@@ -250,32 +237,30 @@
     return relPath;
   }
 
-  // --- Data Load / Save ---
+  // --- Load & Render ---
   async function loadBoard() {
     setStatus('正在載入留言...');
     try {
       if (isGitHubReadable()) {
         boardData = await fetchRemoteBoard();
-        setStatus('');
+        setStatus(isGitHubWritable() ? '' : '目前為唯讀檢視模式，點右上角 ⚙️ 填入 Token 後即可發文。');
       } else {
         const cached = localStorage.getItem(STORAGE_KEYS.LOCAL_DATA);
         if (cached) {
           boardData = JSON.parse(cached);
         } else {
           const res = await fetch(`messages.json?t=${Date.now()}`);
-          if (res.ok) {
-            boardData = await res.json();
-          } else {
-            boardData = { version: 1, updatedAt: new Date().toISOString(), messages: [] };
-          }
+          boardData = res.ok
+            ? await res.json()
+            : { version: 1, updatedAt: new Date().toISOString(), messages: [] };
           localStorage.setItem(STORAGE_KEYS.LOCAL_DATA, JSON.stringify(boardData));
         }
-        setStatus('目前為「本機預覽模式」，留言暫存在此瀏覽器。點擊右上角「GitHub 設定」即可啟用雲端同步。');
+        setStatus('本機預覽模式：點右上角 ⚙️ 設定 GitHub 後即可同步至電視。');
       }
       renderMessages();
     } catch (err) {
       console.error(err);
-      setStatus(err.message || '載入留言失敗，請確認 GitHub 設定與網路狀態。', true);
+      setStatus(err.message || '載入失敗，請檢查網路或 GitHub 設定。', true);
     }
   }
 
@@ -290,14 +275,14 @@
     const list = sortMessages(boardData.messages || []);
     messageCount.textContent = String(list.length);
     lastUpdated.textContent = boardData.updatedAt
-      ? `最後更新：${formatDateTime(boardData.updatedAt)}`
-      : '尚無更新紀錄';
+      ? `更新：${formatDateTime(boardData.updatedAt)}`
+      : '尚無留言';
 
     messageList.innerHTML = '';
     if (list.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty-state';
-      empty.textContent = '目前還沒有留言，快在左邊寫下第一則給家人的訊息吧！';
+      empty.textContent = '目前還沒有留言，在上方輸入訊息即可發佈到電視。';
       messageList.appendChild(empty);
       return;
     }
@@ -309,34 +294,23 @@
       const top = document.createElement('div');
       top.className = 'msg-top';
 
-      const authorGroup = document.createElement('div');
-      authorGroup.className = 'msg-author-group';
-
-      const avatar = document.createElement('div');
-      avatar.className = 'avatar';
-      avatar.textContent = (msg.author || '?').slice(0, 1);
-
       const meta = document.createElement('div');
-      const authorEl = document.createElement('div');
-      authorEl.className = 'msg-author';
-      authorEl.textContent = msg.author || '家人';
-
-      const timeEl = document.createElement('div');
-      timeEl.className = 'msg-time';
-      timeEl.textContent = formatDateTime(msg.createdAt);
-
-      meta.append(authorEl, timeEl);
-      authorGroup.append(avatar, meta);
-
-      const actions = document.createElement('div');
-      actions.className = 'msg-actions';
+      meta.className = 'msg-meta';
 
       if (msg.pinned) {
         const pinTag = document.createElement('span');
         pinTag.className = 'pin-tag';
         pinTag.textContent = '📌 置頂';
-        actions.appendChild(pinTag);
+        meta.appendChild(pinTag);
       }
+
+      const timeEl = document.createElement('span');
+      timeEl.className = 'msg-time';
+      timeEl.textContent = formatDateTime(msg.createdAt);
+      meta.appendChild(timeEl);
+
+      const actions = document.createElement('div');
+      actions.className = 'msg-actions';
 
       const pinBtn = document.createElement('button');
       pinBtn.type = 'button';
@@ -351,7 +325,7 @@
       delBtn.addEventListener('click', () => deleteMessage(msg.id));
 
       actions.append(pinBtn, delBtn);
-      top.append(authorGroup, actions);
+      top.append(meta, actions);
       card.appendChild(top);
 
       if (msg.text) {
@@ -367,9 +341,9 @@
         const img = document.createElement('img');
         const resolved = resolveImageUrl(msg.image);
         img.src = resolved;
-        img.alt = `${msg.author || '家人'} 分享的圖片`;
+        img.alt = '留言圖片';
         img.loading = 'lazy';
-        imgWrap.addEventListener('click', () => openLightbox(resolved, `${msg.author}：${msg.text || ''}`));
+        imgWrap.addEventListener('click', () => openLightbox(resolved, msg.text || ''));
         imgWrap.appendChild(img);
         card.appendChild(imgWrap);
       }
@@ -381,13 +355,12 @@
   // --- Mutations ---
   async function persistChange(updater, commitMsg) {
     if (isGitHubReadable() && !isGitHubWritable()) {
-      showToast('目前為 GitHub 唯讀模式，請先在「GitHub 設定」填入 Token');
+      showToast('請先點右上角 ⚙️ 填入 GitHub Token');
       openModal('settingsModal');
       return false;
     }
 
     if (isGitHubWritable()) {
-      // 先取最新遠端資料避免多人同時留言衝突
       boardData = await fetchRemoteBoard();
     }
 
@@ -413,7 +386,7 @@
     try {
       const ok = await persistChange(
         (list) => list.map((m) => (m.id === id ? { ...m, pinned: !m.pinned } : m)),
-        `Toggle pin for message ${id}`
+        `Toggle pin ${id}`
       );
       if (ok) showToast('已更新置頂狀態');
     } catch (err) {
@@ -434,47 +407,47 @@
     }
   }
 
-  // --- Image Compression ---
+  // --- Image Compression (iPhone photo friendly) ---
   function compressImage(file) {
     return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error('讀取圖片失敗'));
-      reader.onload = () => {
-        const img = new Image();
-        img.onerror = () => reject(new Error('不支援的圖片格式'));
-        img.onload = () => {
-          let { width, height } = img;
-          if (width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
-            if (width >= height) {
-              height = Math.round((height * MAX_IMAGE_DIM) / width);
-              width = MAX_IMAGE_DIM;
-            } else {
-              width = Math.round((width * MAX_IMAGE_DIM) / height);
-              height = MAX_IMAGE_DIM;
-            }
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, width, height);
-          ctx.drawImage(img, 0, 0, width, height);
-
-          const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
-          const base64 = dataUrl.split(',')[1];
-          const compressedSize = Math.round((base64.length * 3) / 4);
-          resolve({
-            dataUrl,
-            base64,
-            origSize: file.size,
-            compressedSize,
-            ext: 'jpg',
-          });
-        };
-        img.src = reader.result;
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('不支援的圖片格式'));
       };
-      reader.readAsDataURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        let { width, height } = img;
+        if (width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
+          if (width >= height) {
+            height = Math.round((height * MAX_IMAGE_DIM) / width);
+            width = MAX_IMAGE_DIM;
+          } else {
+            width = Math.round((width * MAX_IMAGE_DIM) / height);
+            height = MAX_IMAGE_DIM;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+        const base64 = dataUrl.split(',')[1];
+        const compressedSize = Math.round((base64.length * 3) / 4);
+        resolve({
+          dataUrl,
+          base64,
+          origSize: file.size,
+          compressedSize,
+          ext: 'jpg',
+        });
+      };
+      img.src = url;
     });
   }
 
@@ -502,32 +475,6 @@
     dropZone.classList.remove('hidden');
   }
 
-  // --- Emoji Picker ---
-  function renderEmojis(cat) {
-    emojiGrid.innerHTML = '';
-    const emojis = EMOJI_CATEGORIES[cat] || EMOJI_CATEGORIES.common;
-    for (const em of emojis) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'emoji-btn';
-      btn.textContent = em;
-      btn.addEventListener('click', () => insertAtCursor(messageInput, em));
-      emojiGrid.appendChild(btn);
-    }
-  }
-
-  function insertAtCursor(el, text) {
-    const start = el.selectionStart ?? el.value.length;
-    const end = el.selectionEnd ?? el.value.length;
-    const next = el.value.slice(0, start) + text + el.value.slice(end);
-    if (next.length > el.maxLength) return;
-    el.value = next;
-    const pos = start + text.length;
-    el.focus();
-    el.setSelectionRange(pos, pos);
-    updateCharCount();
-  }
-
   function updateCharCount() {
     charCount.textContent = `${messageInput.value.length} / ${messageInput.maxLength}`;
   }
@@ -552,7 +499,7 @@
     const pad = (n) => String(n).padStart(2, '0');
     const weekdays = ['日', '一', '二', '三', '四', '五', '六'];
     tvClock.textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
-    tvDate.textContent = `${now.getFullYear()} 年 ${pad(now.getMonth() + 1)} 月 ${pad(now.getDate())} 日 星期${weekdays[now.getDay()]}`;
+    tvDate.textContent = `${now.getFullYear()}/${pad(now.getMonth() + 1)}/${pad(now.getDate())} 星期${weekdays[now.getDay()]}`;
 
     tvPreviewCards.innerHTML = '';
     const top3 = sortMessages(boardData.messages || []).slice(0, 3);
@@ -570,7 +517,7 @@
 
       const head = document.createElement('div');
       head.className = 'tv-msg-head';
-      head.textContent = `${msg.pinned ? '📌 ' : ''}${msg.author}`;
+      head.textContent = `${msg.pinned ? '📌 ' : ''}${formatDateTime(msg.createdAt)}`;
 
       const body = document.createElement('div');
       body.className = 'tv-msg-body';
@@ -588,21 +535,6 @@
   }
 
   // --- Event Listeners ---
-  emojiTabs.forEach((tab) => {
-    tab.addEventListener('click', () => {
-      emojiTabs.forEach((t) => t.classList.remove('active'));
-      tab.classList.add('active');
-      renderEmojis(tab.dataset.cat);
-    });
-  });
-
-  authorChips.addEventListener('click', (e) => {
-    const btn = e.target.closest('.chip');
-    if (!btn) return;
-    authorInput.value = btn.dataset.author;
-    localStorage.setItem(STORAGE_KEYS.LAST_AUTHOR, authorInput.value);
-  });
-
   messageInput.addEventListener('input', updateCharCount);
 
   imageInput.addEventListener('change', (e) => {
@@ -628,23 +560,16 @@
 
   messageForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const author = authorInput.value.trim();
     const text = messageInput.value.trim();
 
-    if (!author) {
-      showToast('請輸入留言者名稱');
-      authorInput.focus();
-      return;
-    }
     if (!text && !pendingImage) {
-      showToast('請輸入留言內容或選擇一張圖片');
+      showToast('請輸入留言或選擇照片');
       messageInput.focus();
       return;
     }
 
-    localStorage.setItem(STORAGE_KEYS.LAST_AUTHOR, author);
     submitBtn.disabled = true;
-    submitBtn.textContent = '⏳ 正在發佈...';
+    submitBtn.textContent = '發佈中...';
 
     try {
       let imageField = '';
@@ -659,7 +584,6 @@
 
       const newMsg = {
         id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        author,
         text,
         image: imageField,
         createdAt: new Date().toISOString(),
@@ -668,7 +592,7 @@
 
       const ok = await persistChange(
         (list) => [newMsg, ...list],
-        `New message from ${author}`
+        `New message ${newMsg.id}`
       );
 
       if (ok) {
@@ -676,14 +600,14 @@
         pinCheckbox.checked = false;
         clearPendingImage();
         updateCharCount();
-        showToast(isGitHubWritable() ? '✅ 已發佈至 GitHub！電視將於排程同步' : '✅ 已發佈至本機預覽');
+        showToast(isGitHubWritable() ? '✅ 已發佈至 GitHub！' : '✅ 已發佈至本機預覽');
       }
     } catch (err) {
       console.error(err);
       showToast(err.message || '發佈失敗');
     } finally {
       submitBtn.disabled = false;
-      submitBtn.textContent = '🚀 發佈留言';
+      submitBtn.textContent = '發佈到電視留言板';
     }
   });
 
@@ -705,7 +629,7 @@
     const token = ghToken.value.trim();
 
     if (!owner) {
-      showToast('請填寫 GitHub 帳號（Owner）');
+      showToast('請填寫 GitHub 帳號');
       return;
     }
 
@@ -720,7 +644,7 @@
     remoteFileSha = null;
     closeModal('settingsModal');
     loadBoard();
-    showToast('已切回本機預覽模式');
+    showToast('已切回本機預覽');
   });
 
   tvPreviewBtn.addEventListener('click', () => {
@@ -742,9 +666,6 @@
   });
 
   // --- Init ---
-  const savedAuthor = localStorage.getItem(STORAGE_KEYS.LAST_AUTHOR);
-  if (savedAuthor) authorInput.value = savedAuthor;
-  renderEmojis('common');
   updateCharCount();
   updateModeBadge();
   loadBoard();
