@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.MiTVFamilyHome" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@drawable/bg_main</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:colorControlHighlight">#40FFFFFF</item>
+    </style>
+</resources>
