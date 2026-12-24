@@ -1,0 +1,17 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local secrets (never commit tokens)
+.env
+*.local.json
+
+# Android TV app (reserved for next stage)
+tv-app/.gradle/
+tv-app/build/
+tv-app/*/build/
+tv-app/local.properties
+*.keystore
+*.jks

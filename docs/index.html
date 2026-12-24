@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>家庭電視留言板 | MiTV Family Board</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">📺</span>
+        <div>
+          <h1>家庭電視留言板</h1>
+          <p class="subtitle">留言會自動同步到客廳小米電視（每 30 分鐘更新）</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="modeBadge" class="badge badge-local">本機預覽模式</span>
+        <button id="refreshBtn" class="btn btn-ghost" type="button" title="重新載入留言">
+          🔄 重新整理
+        </button>
+        <button id="settingsBtn" class="btn btn-secondary" type="button">
+          ⚙️ GitHub 設定
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- 左側：新增留言表單 -->
+    <section class="card composer-card" aria-label="新增留言">
+      <div class="card-header">
+        <h2>✍️ 寫一則留言給家人</h2>
+        <span class="hint-text">支援 Emoji 與圖片</span>
+      </div>
+
+      <form id="messageForm" class="composer-form">
+        <div class="field">
+          <label for="authorInput">留言者</label>
+          <input
+            id="authorInput"
+            type="text"
+            maxlength="24"
+            placeholder="例如：爸爸、媽媽、小明..."
+            required
+            autocomplete="nickname"
+          />
+          <div id="authorChips" class="chip-row" aria-label="快速選擇留言者">
+            <button type="button" class="chip" data-author="爸爸">👨 爸爸</button>
+            <button type="button" class="chip" data-author="媽媽">👩 媽媽</button>
+            <button type="button" class="chip" data-author="哥哥">🧑 哥哥</button>
+            <button type="button" class="chip" data-author="妹妹">👧 妹妹</button>
+            <button type="button" class="chip" data-author="全家">🏠 全家</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-label-row">
+            <label for="messageInput">留言內容</label>
+            <span id="charCount" class="char-count">0 / 300</span>
+          </div>
+          <textarea
+            id="messageInput"
+            rows="4"
+            maxlength="300"
+            placeholder="輸入想顯示在電視上的訊息..."
+          ></textarea>
+
+          <!-- Emoji 選擇器 -->
+          <div class="emoji-panel">
+            <div class="emoji-tabs" role="tablist" aria-label="Emoji 分類">
+              <button type="button" class="emoji-tab active" data-cat="common">常用</button>
+              <button type="button" class="emoji-tab" data-cat="food">飲食</button>
+              <button type="button" class="emoji-tab" data-cat="life">提醒</button>
+              <button type="button" class="emoji-tab" data-cat="faces">表情</button>
+            </div>
+            <div id="emojiGrid" class="emoji-grid" role="group" aria-label="Emoji 清單"></div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="imageInput">附加圖片（選填，自動壓縮）</label>
+          <label id="dropZone" class="drop-zone" for="imageInput">
+            <input id="imageInput" type="file" accept="image/*" hidden />
+            <span class="drop-zone-icon">🖼️</span>
+            <span class="drop-zone-text">點擊選擇照片，或將圖片拖曳至此</span>
+            <span class="drop-zone-sub">自動縮放至適合電視螢幕顯示的尺寸（最大 1280px）</span>
+          </label>
+          <div id="imagePreviewBox" class="image-preview hidden">
+            <img id="imagePreview" alt="上傳圖片預覽" />
+            <div class="image-preview-meta">
+              <span id="imageSizeInfo">準備上傳</span>
+              <button id="removeImageBtn" type="button" class="btn btn-danger-ghost btn-sm">
+                移除圖片
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-footer">
+          <label class="checkbox-label">
+            <input id="pinCheckbox" type="checkbox" />
+            <span>📌 置頂此留言（優先顯示在電視主畫面）</span>
+          </label>
+          <button id="submitBtn" type="submit" class="btn btn-primary btn-lg">
+            🚀 發佈留言
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 右側：留言列表 -->
+    <section class="board-section" aria-label="留言列表">
+      <div class="board-header">
+        <div>
+          <h2>📋 目前留言 <span id="messageCount" class="count-pill">0</span></h2>
+          <p id="lastUpdated" class="meta-text">尚無同步紀錄</p>
+        </div>
+        <div class="board-tools">
+          <button id="tvPreviewBtn" type="button" class="btn btn-ghost btn-sm">
+            🖥️ 模擬電視預覽
+          </button>
+        </div>
+      </div>
+
+      <div id="statusBanner" class="status-banner hidden" role="status"></div>
+      <div id="messageList" class="message-list"></div>
+    </section>
+  </main>
+
+  <!-- GitHub 設定彈窗 -->
+  <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-backdrop" data-close="settingsModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="settingsTitle">⚙️ GitHub 同步設定</h3>
+        <button type="button" class="icon-btn" data-close="settingsModal" aria-label="關閉">✕</button>
+      </div>
+      <form id="settingsForm" class="modal-body">
+        <p class="modal-desc">
+          設定後，留言與照片將直接存至你的公開 GitHub Repo（<code>docs/messages.json</code> 與 <code>docs/images/</code>），小米電視每 30 分鐘自動讀取。
+          Token 僅保存在此瀏覽器本機，不會上傳至公開程式碼。
+        </p>
+
+        <div class="field">
+          <label for="ghOwner">GitHub 帳號（Owner）</label>
+          <input id="ghOwner" type="text" placeholder="例如：your-github-username" />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="ghRepo">Repository 名稱</label>
+            <input id="ghRepo" type="text" placeholder="mitv-family-board" value="mitv-family-board" />
+          </div>
+          <div class="field">
+            <label for="ghBranch">分支（Branch）</label>
+            <input id="ghBranch" type="text" placeholder="main" value="main" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="ghToken">GitHub Fine-grained Token（需 Contents: Read and write）</label>
+          <input id="ghToken" type="password" placeholder="github_pat_..." autocomplete="off" />
+          <span class="field-help">若只留空 Token、填寫 Owner/Repo，則為唯讀檢視模式。</span>
+        </div>
+
+        <div class="modal-actions">
+          <button id="clearSettingsBtn" type="button" class="btn btn-danger-ghost">
+            切回本機預覽
+          </button>
+          <div class="modal-actions-right">
+            <button type="button" class="btn btn-ghost" data-close="settingsModal">取消</button>
+            <button type="submit" class="btn btn-primary">儲存並同步</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 模擬電視主畫面預覽彈窗 -->
+  <div id="tvPreviewModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="tvPreviewTitle">
+    <div class="modal-backdrop" data-close="tvPreviewModal"></div>
+    <div class="modal-dialog modal-tv">
+      <div class="modal-header">
+        <h3 id="tvPreviewTitle">🖥️ 電視主畫面留言卡片預覽（最新 3 則）</h3>
+        <button type="button" class="icon-btn" data-close="tvPreviewModal" aria-label="關閉">✕</button>
+      </div>
+      <div class="tv-stage">
+        <div class="tv-top-bar">
+          <div id="tvClock" class="tv-clock">--:--</div>
+          <div id="tvDate" class="tv-date">----/--/-- (星期-)</div>
+        </div>
+        <div class="tv-shortcuts">
+          <div class="tv-tile tv-tile-yt">▶ YouTube</div>
+          <div class="tv-tile tv-tile-air">📱 Apple 畫面鏡像</div>
+          <div class="tv-tile tv-tile-src">🔌 訊號源切換</div>
+          <div class="tv-tile tv-tile-board">📋 全部留言</div>
+        </div>
+        <div class="tv-board-title">最新家庭留言（每 30 分鐘自動同步）</div>
+        <div id="tvPreviewCards" class="tv-cards"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 圖片放大 Lightbox -->
+  <div id="lightbox" class="modal hidden" role="dialog" aria-modal="true" aria-label="圖片大圖檢視">
+    <div class="modal-backdrop" data-close="lightbox"></div>
+    <div class="lightbox-content">
+      <button type="button" class="lightbox-close" data-close="lightbox" aria-label="關閉">✕</button>
+      <img id="lightboxImg" alt="留言原圖" />
+      <p id="lightboxCaption" class="lightbox-caption"></p>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 420" width="800" height="420">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e3a8a"/>
+      <stop offset="50%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="420" rx="24" fill="url(#bg)"/>
+  <circle cx="690" cy="90" r="110" fill="rgba(255,255,255,0.08)"/>
+  <circle cx="110" cy="360" r="140" fill="rgba(255,255,255,0.07)"/>
+  <text x="64" y="145" fill="#ffffff" font-family="Microsoft JhengHei, PingFang TC, sans-serif" font-size="48" font-weight="700">📺 家庭電視留言板</text>
+  <text x="64" y="210" fill="#dbeafe" font-family="Microsoft JhengHei, PingFang TC, sans-serif" font-size="26">MiTV Family Board · 支援 Emoji 與照片分享</text>
+  <rect x="64" y="255" width="330" height="58" rx="14" fill="rgba(255,255,255,0.16)"/>
+  <text x="88" y="293" fill="#ffffff" font-family="Microsoft JhengHei, PingFang TC, sans-serif" font-size="22">⏰ 電視每 30 分鐘自動同步更新</text>
+</svg>
