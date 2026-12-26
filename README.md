@@ -84,3 +84,8 @@ python -m http.server 8080 --directory docs
   3. 在電視留言板按「⚙ 設定」→「📱 手機配對輸入」：電視顯示 QR Code、區網網址與 6 位配對碼，手機（同一區網）掃 QR 開網頁，輸入配對碼並貼上 Token 送出即可，免用遙控器手打長 Token。配對伺服器只在對話框開啟期間運作，5 分鐘逾時或配對碼錯誤 3 次自動關閉。也可以在設定畫面手動輸入。
   4. Token 僅存電視本機 SharedPreferences，遮罩顯示，可清除；切勿寫入程式碼或公開分享
 - 寫入衝突（409）會自動重新抓取重試一次；401/403 會提示檢查 Token。
+
+### 電視語音留言（v1.2.1）
+- 語音辨識改用 `SpeechRecognizer` API 直接呼叫（zh-TW、即時 partial 文字），不經 RecognizerIntent activity（小米 Katniss 不以標準 EXTRA_RESULTS 回傳）。
+- 首次使用會請求麥克風權限（RECORD_AUDIO，遙控器麥克風）；拒絕或辨識失敗（無聲音/網路/忙碌等）會顯示中文原因並改用鍵盤輸入。
+- SpeechRecognizer 不可用時 fallback 原 RecognizerIntent 路徑。

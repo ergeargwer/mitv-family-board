@@ -1,8 +1,12 @@
 package com.mitv.familyhome
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.view.View
@@ -26,7 +30,12 @@ class MessageBoardActivity : AppCompatActivity() {
     private lateinit var repository: BoardRepository
     private lateinit var adapter: MessageAdapter
 
-    companion object { private const val REQUEST_SPEECH = 1001 }
+    companion object {
+        private const val REQUEST_SPEECH = 1001
+        private const val REQUEST_RECORD_AUDIO = 1002
+    }
+
+    private val voiceInput by lazy { VoiceInput(this) }
 
     private val uiScope = CoroutineScope(Dispatchers.Main + Job())
 
@@ -57,6 +66,7 @@ class MessageBoardActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        voiceInput.destroy()
         super.onDestroy()
         uiScope.cancel()
     }
@@ -88,6 +98,42 @@ class MessageBoardActivity : AppCompatActivity() {
 
     private fun startVoiceMessage() {
         if (!BoardDialogs.requireToken(this, repository)) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(
+                this, arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_RECORD_AUDIO
+            )
+            return
+        }
+        listenVoice()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_RECORD_AUDIO) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            listenVoice()
+        } else {
+            Toast.makeText(this, "未授權麥克風，改用鍵盤輸入", Toast.LENGTH_LONG).show()
+            showCompose("")
+        }
+    }
+
+    private fun listenVoice() {
+        if (voiceInput.isAvailable()) {
+            voiceInput.start(
+                onResult = { spoken -> showCompose(spoken) },
+                onError = { message ->
+                    Toast.makeText(this, "$message，改用鍵盤輸入", Toast.LENGTH_LONG).show()
+                    showCompose("")
+                }
+            )
+            return
+        }
+        // fallback：原 RecognizerIntent activity 路徑
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
