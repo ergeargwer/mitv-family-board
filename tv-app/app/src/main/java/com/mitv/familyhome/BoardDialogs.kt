@@ -18,7 +18,7 @@ object BoardDialogs {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
         }
-        val hint = TextView(activity).apply {
+        val hintView = TextView(activity).apply {
             text = if (repository.hasToken()) {
                 "目前已設定 Token（${repository.maskedToken()}）。輸入新 Token 可更換，留空按儲存不變更。"
             } else {
@@ -34,7 +34,7 @@ object BoardDialogs {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        layout.addView(hint)
+        layout.addView(hintView)
         layout.addView(input)
 
         val builder = AlertDialog.Builder(activity)
