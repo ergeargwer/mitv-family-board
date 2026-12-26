@@ -1,11 +1,18 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-26T18:06:46+08:00",
+  "updatedAt": "2026-12-26T10:10:15.482Z",
   "messages": [
+    {
+      "id": "msg_1798279814868_76s3",
+      "text": "測試，阿忠到此一遊",
+      "image": "images/1798279812938_ijlcb.jpg",
+      "createdAt": "2026-12-26T10:10:14.868Z",
+      "pinned": false
+    },
     {
       "id": "msg_welcome_001",
       "text": "歡迎使用小米電視家庭留言板！用 iPhone 打開網頁即可留言與傳照片，客廳電視每 30 分鐘會自動更新顯示。",
-      "image": "images\/welcome-card.svg",
+      "image": "images/welcome-card.svg",
       "createdAt": "2026-12-24T22:50:00+08:00",
       "pinned": true
     }
