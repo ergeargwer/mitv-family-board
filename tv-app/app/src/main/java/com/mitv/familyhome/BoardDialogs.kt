@@ -2,12 +2,21 @@ package com.mitv.familyhome
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.widget.Button
+import android.widget.ImageView
 import android.text.InputType
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 
 object BoardDialogs {
 
@@ -35,6 +44,14 @@ object BoardDialogs {
             )
         }
         layout.addView(hintView)
+        val pairButton = Button(activity).apply {
+            text = "📱 手機配對輸入（免手動打長 Token）"
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        layout.addView(pairButton)
         layout.addView(input)
 
         val builder = AlertDialog.Builder(activity)
@@ -55,8 +72,91 @@ object BoardDialogs {
             }
         }
         val dialog = builder.create()
+        pairButton.setOnClickListener { showPairing(activity, repository) { dialog.dismiss() } }
         dialog.show()
-        input.requestFocus()
+        pairButton.requestFocus()
+    }
+
+    /** 手機配對：電視開本機伺服器，手機掃 QR/開網址貼 Token。 */
+    private fun showPairing(activity: Activity, repository: BoardRepository, onDone: () -> Unit) {
+        val ip = TokenPairingServer.localIpAddress()
+        if (ip == null) {
+            Toast.makeText(activity, "取不到電視區網 IP，請改用手動輸入", Toast.LENGTH_LONG).show()
+            return
+        }
+        val mainHandler = Handler(Looper.getMainLooper())
+        var pairingDialog: AlertDialog? = null
+        lateinit var server: TokenPairingServer
+        server = TokenPairingServer(
+            onTokenReceived = { token ->
+                repository.saveToken(token)
+                mainHandler.post {
+                    pairingDialog?.dismiss()
+                    onDone()
+                    Toast.makeText(activity, "Token 已儲存", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onClosed = { reason ->
+                mainHandler.post {
+                    pairingDialog?.dismiss()
+                    Toast.makeText(activity, reason, Toast.LENGTH_LONG).show()
+                }
+            }
+        )
+        if (!server.start()) {
+            Toast.makeText(activity, "配對伺服器啟動失敗，請改用手動輸入", Toast.LENGTH_LONG).show()
+            return
+        }
+        val url = "http://$ip:${server.port}/"
+        val pad = (24 * activity.resources.displayMetrics.density).toInt()
+        val layout = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        qrBitmap(url, 420)?.let { bmp ->
+            layout.addView(ImageView(activity).apply {
+                setImageBitmap(bmp)
+                layoutParams = LinearLayout.LayoutParams(420, 420)
+            })
+        }
+        layout.addView(TextView(activity).apply {
+            text = "手機掃 QR Code，或瀏覽器開：\n$url"
+            textSize = 18f
+            gravity = Gravity.CENTER
+        })
+        layout.addView(TextView(activity).apply {
+            text = "配對碼：${server.pairingCode}"
+            textSize = 36f
+            gravity = Gravity.CENTER
+        })
+        layout.addView(TextView(activity).apply {
+            text = "5 分鐘內有效；配對碼錯誤 3 次自動關閉。手機需與電視同一區網。"
+            textSize = 15f
+            gravity = Gravity.CENTER
+        })
+        pairingDialog = AlertDialog.Builder(activity)
+            .setTitle("📱 手機配對輸入 Token")
+            .setView(layout)
+            .setNegativeButton("取消配對") { _, _ -> server.stop() }
+            .setOnCancelListener { server.stop() }
+            .create()
+        pairingDialog?.show()
+    }
+
+    private fun qrBitmap(content: String, size: Int): Bitmap? {
+        return try {
+            val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, size, size)
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
+            for (x in 0 until size) {
+                for (y in 0 until size) {
+                    bmp.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
+                }
+            }
+            bmp
+        } catch (e: Exception) {
+            null
+        }
     }
 
     /** 編輯留言：作者 + 內容（語音辨識結果帶入），確認後回呼。 */
