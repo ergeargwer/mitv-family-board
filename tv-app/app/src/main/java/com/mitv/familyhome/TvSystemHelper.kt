@@ -80,7 +80,9 @@ object TvSystemHelper {
         if (inputs.isNotEmpty()) {
             val labels = inputs.map { info ->
                 val label = info.loadLabel(context)?.toString().orEmpty()
-                if (label.isNotBlank()) label else info.id
+                val base = if (label.isNotBlank()) label else info.id
+                val normalized = (label + " " + info.id).uppercase().replace(" ", "").replace("_", "").replace("-", "")
+                if (normalized.contains("HDMI2")) "HDMI 2 · KTV 點唱機" else base
             }.toTypedArray()
 
             AlertDialog.Builder(context)

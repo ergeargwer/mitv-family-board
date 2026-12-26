@@ -11,14 +11,25 @@ android {
         applicationId = "com.mitv.familyhome"
         minSdk = 21
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.1"
 
         buildConfigField(
             "String",
             "BOARD_BASE_URL",
             "\"https://raw.githubusercontent.com/ergeargwer/mitv-family-board/main/docs/\""
         )
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            // 固定 debug 簽章，避免每次 CI 建置簽章不同導致電視無法覆蓋更新
+            storeFile = file("../debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+            storeType = "PKCS12"
+        }
     }
 
     buildTypes {
