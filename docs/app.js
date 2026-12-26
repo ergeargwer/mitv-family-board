@@ -607,7 +607,7 @@
       showToast(err.message || '發佈失敗');
     } finally {
       submitBtn.disabled = false;
-      submitBtn.textContent = '發佈到電視留言板';
+      submitBtn.textContent = '發佈到阿嬤的電視留言板';
     }
   });
 

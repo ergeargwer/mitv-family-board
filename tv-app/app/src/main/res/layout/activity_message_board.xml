@@ -35,7 +35,7 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="20dp"
             android:layout_weight="1"
-            android:text="📋 全部家庭留言"
+            android:text="📺 阿嬤的電視留言板"
             android:textColor="#FFFFFF"
             android:textSize="26sp"
             android:textStyle="bold" />

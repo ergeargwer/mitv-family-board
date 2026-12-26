@@ -206,7 +206,7 @@ class MessageBoardActivity : AppCompatActivity() {
     }
 
     private fun renderMessages(list: List<FamilyMessage>) {
-        tvBoardTitle.text = "📋 全部家庭留言（${list.size}）"
+        tvBoardTitle.text = "📺 阿嬤的電視留言板（${list.size}）"
         adapter.submitList(list)
         tvEmptyAll.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
     }

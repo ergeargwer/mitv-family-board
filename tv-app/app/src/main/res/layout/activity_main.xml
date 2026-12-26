@@ -213,7 +213,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="留言板"
+                android:text="阿嬤的電視留言板"
                 android:textColor="#FFFFFF"
                 android:textSize="22sp"
                 android:textStyle="bold" />
@@ -242,7 +242,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="最新留言卡片（每 30 分鐘自動更新）"
+            android:text="阿嬤的電視留言板 · 最新留言"
             android:textColor="#E2E8F0"
             android:textSize="18sp"
             android:textStyle="bold" />
@@ -272,7 +272,7 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:gravity="center"
-            android:text="目前還沒有留言，請使用 iPhone 網頁留言板發佈訊息"
+            android:text="目前還沒有留言，請使用手機網頁留言"
             android:textColor="#94A3B8"
             android:textSize="18sp"
             android:visibility="gone" />
