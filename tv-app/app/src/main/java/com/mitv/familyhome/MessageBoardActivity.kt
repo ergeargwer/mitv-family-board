@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognizerIntent
 import android.view.View
 import android.widget.Button
@@ -38,6 +40,13 @@ class MessageBoardActivity : AppCompatActivity() {
     private val voiceInput by lazy { VoiceInput(this) }
 
     private val uiScope = CoroutineScope(Dispatchers.Main + Job())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val autoRefreshRunnable = object : Runnable {
+        override fun run() {
+            refreshNow(silent = true)
+            mainHandler.postDelayed(this, repository.syncIntervalMs())
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,7 +58,7 @@ class MessageBoardActivity : AppCompatActivity() {
         rvAllMessages = findViewById(R.id.rvAllMessages)
 
         findViewById<Button>(R.id.btnBack).setOnClickListener { finish() }
-        findViewById<Button>(R.id.btnBoardRefresh).setOnClickListener { refreshNow() }
+        findViewById<Button>(R.id.btnBoardRefresh).setOnClickListener { refreshNow(silent = false) }
         findViewById<Button>(R.id.btnVoiceMessage).setOnClickListener { startVoiceMessage() }
         findViewById<Button>(R.id.btnBoardSettings).setOnClickListener {
             BoardDialogs.showSettings(this, repository)
@@ -62,7 +71,18 @@ class MessageBoardActivity : AppCompatActivity() {
         rvAllMessages.adapter = adapter
 
         renderMessages(repository.loadCached().messages)
-        refreshNow()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 開啟/回到前景立即同步，之後定期刷新（有 Token 60 秒、無 Token 2 分鐘）
+        mainHandler.removeCallbacks(autoRefreshRunnable)
+        mainHandler.post(autoRefreshRunnable)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        mainHandler.removeCallbacks(autoRefreshRunnable)
     }
 
     override fun onDestroy() {
@@ -71,14 +91,16 @@ class MessageBoardActivity : AppCompatActivity() {
         uiScope.cancel()
     }
 
-    private fun refreshNow() {
+    private fun refreshNow(silent: Boolean) {
         uiScope.launch {
             repository.fetchLatest()
                 .onSuccess { payload ->
                     renderMessages(payload.messages)
                 }
                 .onFailure {
-                    Toast.makeText(this@MessageBoardActivity, "更新失敗，顯示本機快取", Toast.LENGTH_SHORT).show()
+                    if (!silent) {
+                        Toast.makeText(this@MessageBoardActivity, "更新失敗，顯示本機快取", Toast.LENGTH_SHORT).show()
+                    }
                 }
         }
     }

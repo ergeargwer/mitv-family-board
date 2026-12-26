@@ -2,7 +2,7 @@
 
 本專案包含兩大模組：
 1. **網頁版家庭留言板（`docs/`）**：託管於 GitHub Pages，手機與電腦皆可留言（支援留言者、文字、Emoji、自動壓縮圖片、置頂、刪除與模擬電視預覽）。
-2. **Android TV 自訂主畫面（`tv-app/`，下一階段建置）**：顯示時鐘與日期（含星期）、YouTube、Apple 畫面鏡像（AirScreen）、訊號源切換、留言板（每 30 分鐘自動拉取 `docs/messages.json`）。
+2. **Android TV 自訂主畫面（`tv-app/`，下一階段建置）**：顯示時鐘與日期（含星期）、YouTube、Apple 畫面鏡像（AirScreen）、訊號源切換、留言板（前景自動同步 `docs/messages.json`：有 Token 每 60 秒、無 Token 每 2 分鐘，回到前景立即同步）。
 
 ---
 
@@ -49,7 +49,8 @@ python -m http.server 8080 --directory docs
 
 ## 資料格式（供小米電視 App 讀取）
 
-電視端每 30 分鐘讀取公開 Raw URL：
+電視端前景定期同步（有 Token 60 秒、無 Token 2 分鐘，回到前景立即同步），
+優先走 GitHub Contents API（即時、無 CDN 快取延遲），失敗 fallback 公開 Raw URL：
 `https://raw.githubusercontent.com/<你的帳號>/mitv-family-board/main/docs/messages.json`
 
 ```json

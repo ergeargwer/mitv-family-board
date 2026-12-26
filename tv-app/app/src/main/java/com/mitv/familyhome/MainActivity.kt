@@ -45,7 +45,7 @@ class MainActivity : AppCompatActivity() {
     private val autoSyncRunnable = object : Runnable {
         override fun run() {
             syncMessages(showToastOnResult = false)
-            mainHandler.postDelayed(this, BoardRepository.SYNC_INTERVAL_MS)
+            mainHandler.postDelayed(this, repository.syncIntervalMs())
         }
     }
 
@@ -72,15 +72,9 @@ class MainActivity : AppCompatActivity() {
         mainHandler.removeCallbacks(clockRunnable)
         mainHandler.post(clockRunnable)
 
-        // 啟動每 30 分鐘定時同步（若上次同步超過 30 分鐘或尚未同步則立即同步）
+        // 回到前景立即同步，之後依間隔定期同步（有 Token 60 秒、無 Token 2 分鐘）
         mainHandler.removeCallbacks(autoSyncRunnable)
-        val elapsed = System.currentTimeMillis() - repository.getLastSyncTime()
-        if (elapsed >= BoardRepository.SYNC_INTERVAL_MS || repository.getLastSyncTime() == 0L) {
-            mainHandler.post(autoSyncRunnable)
-        } else {
-            updateSyncStatusText()
-            mainHandler.postDelayed(autoSyncRunnable, BoardRepository.SYNC_INTERVAL_MS - elapsed)
-        }
+        mainHandler.post(autoSyncRunnable)
     }
 
     override fun onPause() {

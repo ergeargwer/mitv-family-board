@@ -31,29 +31,54 @@ class BoardRepository(context: Context) {
     fun lastAuthor(): String = prefs.getString(KEY_AUTHOR, "電視") ?: "電視"
     fun saveAuthor(author: String) { prefs.edit().putString(KEY_AUTHOR, author).apply() }
 
+    /** 前景同步間隔：有 Token 走 API 額度充足 60 秒；無 Token 2 分鐘（未授權 API 60 次/小時上限內）。 */
+    fun syncIntervalMs(): Long = if (hasToken()) SYNC_INTERVAL_TOKEN_MS else SYNC_INTERVAL_ANON_MS
+
     suspend fun fetchLatest(): Result<BoardPayload> = withContext(Dispatchers.IO) {
         runCatching {
-            val urlStr = "${BuildConfig.BOARD_BASE_URL}messages.json?t=${System.currentTimeMillis()}"
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10_000
-                readTimeout = 10_000
-                requestMethod = "GET"
-                useCaches = false
-                setRequestProperty("Cache-Control", "no-cache")
-            }
-            try {
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    throw IllegalStateException("HTTP $code")
-                }
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val payload = parseJson(body)
-                cache(body)
-                payload
-            } finally {
-                conn.disconnect()
+            // 優先 GitHub Contents API（即時，無 CDN 快取延遲）；失敗 fallback raw 網址
+            val body = runCatching { fetchViaGitHubApi() }.getOrElse { fetchViaRawUrl() }
+            val payload = parseJson(body)
+            cache(body)
+            payload
+        }
+    }
+
+    private fun fetchViaGitHubApi(): String {
+        val url = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/contents/docs/messages.json?ref=main"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            requestMethod = "GET"
+            useCaches = false
+            setRequestProperty("Accept", "application/vnd.github.raw+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            setRequestProperty("Cache-Control", "no-cache")
+            prefs.getString(KEY_TOKEN, null)?.takeIf { it.isNotBlank() }?.let {
+                setRequestProperty("Authorization", "Bearer $it")
             }
         }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IllegalStateException("GitHub API HTTP $code")
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally { conn.disconnect() }
+    }
+
+    private fun fetchViaRawUrl(): String {
+        val urlStr = "${BuildConfig.BOARD_BASE_URL}messages.json?t=${System.currentTimeMillis()}"
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            requestMethod = "GET"
+            useCaches = false
+            setRequestProperty("Cache-Control", "no-cache")
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IllegalStateException("HTTP $code")
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally { conn.disconnect() }
     }
 
 
@@ -210,6 +235,7 @@ class BoardRepository(context: Context) {
         private const val KEY_AUTHOR = "last_author"
         private const val REPO_OWNER = "ergeargwer"
         private const val REPO_NAME = "mitv-family-board"
-        const val SYNC_INTERVAL_MS = 30L * 60L * 1000L // 30 minutes
+        const val SYNC_INTERVAL_TOKEN_MS = 60L * 1000L // 有 Token：60 秒
+        const val SYNC_INTERVAL_ANON_MS = 2L * 60L * 1000L // 無 Token：2 分鐘
     }
 }
