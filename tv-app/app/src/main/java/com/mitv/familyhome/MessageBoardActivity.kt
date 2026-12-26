@@ -1,6 +1,10 @@
 package com.mitv.familyhome
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
@@ -22,6 +26,8 @@ class MessageBoardActivity : AppCompatActivity() {
     private lateinit var repository: BoardRepository
     private lateinit var adapter: MessageAdapter
 
+    companion object { private const val REQUEST_SPEECH = 1001 }
+
     private val uiScope = CoroutineScope(Dispatchers.Main + Job())
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,9 +41,13 @@ class MessageBoardActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnBack).setOnClickListener { finish() }
         findViewById<Button>(R.id.btnBoardRefresh).setOnClickListener { refreshNow() }
+        findViewById<Button>(R.id.btnVoiceMessage).setOnClickListener { startVoiceMessage() }
+        findViewById<Button>(R.id.btnBoardSettings).setOnClickListener {
+            BoardDialogs.showSettings(this, repository)
+        }
 
         adapter = MessageAdapter(repository) { msg ->
-            TvSystemHelper.showMessageDetailDialog(this, msg, repository)
+            TvSystemHelper.showMessageDetailDialog(this, msg, repository) { deleteMessage(msg) }
         }
         rvAllMessages.layoutManager = GridLayoutManager(this, 3)
         rvAllMessages.adapter = adapter
@@ -60,6 +70,70 @@ class MessageBoardActivity : AppCompatActivity() {
                 .onFailure {
                     Toast.makeText(this@MessageBoardActivity, "更新失敗，顯示本機快取", Toast.LENGTH_SHORT).show()
                 }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_SPEECH) return
+        val spoken = if (resultCode == Activity.RESULT_OK) {
+            data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+        } else ""
+        if (spoken.isBlank()) {
+            Toast.makeText(this, "沒有辨識到語音，可改用鍵盤輸入", Toast.LENGTH_SHORT).show()
+        }
+        showCompose(spoken)
+    }
+
+    private fun startVoiceMessage() {
+        if (!BoardDialogs.requireToken(this, repository)) return
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-TW")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "請說出留言內容")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        }
+        if (intent.resolveActivity(packageManager) == null) {
+            Toast.makeText(this, "此電視無語音辨識服務，改用鍵盤輸入", Toast.LENGTH_LONG).show()
+            showCompose("")
+            return
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_SPEECH)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "無法啟動語音辨識，改用鍵盤輸入", Toast.LENGTH_LONG).show()
+            showCompose("")
+        }
+    }
+
+    private fun showCompose(initialText: String) {
+        BoardDialogs.showCompose(this, repository, initialText) { author, text ->
+            uiScope.launch {
+                Toast.makeText(this@MessageBoardActivity, "正在送出留言...", Toast.LENGTH_SHORT).show()
+                repository.addMessage(author, text)
+                    .onSuccess { payload ->
+                        renderMessages(payload.messages)
+                        Toast.makeText(this@MessageBoardActivity, "留言已送出", Toast.LENGTH_SHORT).show()
+                    }
+                    .onFailure { err -> BoardDialogs.writeError(this@MessageBoardActivity, err) }
+            }
+        }
+    }
+
+    private fun deleteMessage(msg: FamilyMessage) {
+        if (!BoardDialogs.requireToken(this, repository)) return
+        BoardDialogs.confirmDelete(this, msg) {
+            uiScope.launch {
+                repository.deleteMessage(msg.id)
+                    .onSuccess { payload ->
+                        renderMessages(payload.messages)
+                        Toast.makeText(this@MessageBoardActivity, "留言已刪除", Toast.LENGTH_SHORT).show()
+                    }
+                    .onFailure { err -> BoardDialogs.writeError(this@MessageBoardActivity, err) }
+            }
         }
     }
 

@@ -129,10 +129,25 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupPreviewList() {
         previewAdapter = MessageAdapter(repository) { msg ->
-            TvSystemHelper.showMessageDetailDialog(this, msg, repository)
+            TvSystemHelper.showMessageDetailDialog(this, msg, repository) { deleteMessage(msg) }
         }
         rvPreviewMessages.layoutManager = GridLayoutManager(this, 3)
         rvPreviewMessages.adapter = previewAdapter
+    }
+
+    private fun deleteMessage(msg: FamilyMessage) {
+        if (!BoardDialogs.requireToken(this, repository)) return
+        BoardDialogs.confirmDelete(this, msg) {
+            uiScope.launch {
+                repository.deleteMessage(msg.id)
+                    .onSuccess { payload ->
+                        renderPayload(payload)
+                        updateSyncStatusText()
+                        Toast.makeText(this@MainActivity, "留言已刪除", Toast.LENGTH_SHORT).show()
+                    }
+                    .onFailure { err -> BoardDialogs.writeError(this@MainActivity, err) }
+            }
+        }
     }
 
     private fun syncMessages(showToastOnResult: Boolean) {

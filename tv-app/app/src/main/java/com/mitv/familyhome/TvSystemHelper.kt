@@ -168,14 +168,14 @@ object TvSystemHelper {
         return false
     }
 
-    fun showMessageDetailDialog(context: Context, message: FamilyMessage, repository: BoardRepository) {
+    fun showMessageDetailDialog(context: Context, message: FamilyMessage, repository: BoardRepository, onDelete: (() -> Unit)? = null) {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_message_detail, null)
         val tvMeta = view.findViewById<TextView>(R.id.tvDetailMeta)
         val tvText = view.findViewById<TextView>(R.id.tvDetailText)
         val ivImage = view.findViewById<ImageView>(R.id.ivDetailImage)
 
         val pinPrefix = if (message.pinned) "📌 置頂 · " else ""
-        tvMeta.text = "$pinPrefix${TimeFormatters.formatIsoShort(message.createdAt)}"
+        tvMeta.text = pinPrefix + (if (message.author.isNotBlank()) message.author + " · " else "") + TimeFormatters.formatIsoShort(message.createdAt)
 
         if (message.text.isNotBlank()) {
             tvText.visibility = View.VISIBLE
@@ -192,9 +192,12 @@ object TvSystemHelper {
             ivImage.visibility = View.GONE
         }
 
-        AlertDialog.Builder(context)
+        val builder = AlertDialog.Builder(context)
             .setView(view)
             .setPositiveButton("關閉", null)
-            .show()
+        if (onDelete != null) {
+            builder.setNegativeButton("🗑 刪除") { _, _ -> onDelete() }
+        }
+        builder.show()
     }
 }

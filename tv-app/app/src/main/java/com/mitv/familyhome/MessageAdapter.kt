@@ -47,7 +47,7 @@ class MessageAdapter(
 
         fun bind(msg: FamilyMessage) {
             tvPinBadge.visibility = if (msg.pinned) View.VISIBLE else View.GONE
-            tvMsgTime.text = TimeFormatters.formatIsoShort(msg.createdAt)
+            tvMsgTime.text = (if (msg.author.isNotBlank()) msg.author + " · " else "") + TimeFormatters.formatIsoShort(msg.createdAt)
 
             if (msg.text.isNotBlank()) {
                 tvMsgBody.visibility = View.VISIBLE

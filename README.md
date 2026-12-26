@@ -68,3 +68,18 @@ python -m http.server 8080 --directory docs
   ]
 }
 ```
+
+
+---
+
+## 電視端留言／刪除／語音輸入
+
+電視留言板頁（全部留言）提供：
+
+- **🎤 語音留言**：按遙控器確認鍵啟動語音辨識（zh-TW），辨識結果帶入編輯框，可改字、改留言者名稱（預設「電視」或上次使用者）後送出；電視無語音辨識服務時自動改鍵盤輸入。
+- **刪除**：點開任一留言詳情 →「🗑 刪除」→ 二次確認後刪除並同步所有裝置。
+- **⚙ 設定（Token）**：電視留言/刪除透過 GitHub Contents API 寫入 `docs/messages.json`，需先設定 Token：
+  1. GitHub → Settings → Developer settings → Fine-grained tokens → Generate new token
+  2. Repository access 只選 `mitv-family-board`；Permissions → Contents 設 **Read and write**（不要給其他權限）
+  3. 在電視留言板按「⚙ 設定」貼上 Token 儲存（僅存電視本機 SharedPreferences，遮罩顯示，可清除；切勿寫入程式碼或公開分享）
+- 寫入衝突（409）會自動重新抓取重試一次；401/403 會提示檢查 Token。

@@ -10,7 +10,8 @@ data class FamilyMessage(
     val text: String,
     val image: String,
     val createdAt: String,
-    val pinned: Boolean
+    val pinned: Boolean,
+    val author: String = ""
 )
 
 data class BoardPayload(
@@ -43,6 +44,12 @@ object TimeFormatters {
         val weekday = weekdayNames[cal.get(java.util.Calendar.DAY_OF_WEEK) - 1]
         val hhmm = SimpleDateFormat("HH:mm", Locale.TAIWAN).format(parsed)
         return "${month}/${day} (週${weekday}) ${hhmm}"
+    }
+
+    fun nowIso(): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
+        fmt.timeZone = TimeZone.getTimeZone("Asia/Taipei")
+        return fmt.format(Date())
     }
 
     fun parseIsoMillis(iso: String): Long {
