@@ -140,7 +140,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Apple 畫面鏡像"
+                android:text="iPhone 鏡像"
                 android:textColor="#FFFFFF"
                 android:textSize="20sp"
                 android:textStyle="bold" />
@@ -149,7 +149,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="AirScreen"
+                android:text="TV Mirror"
                 android:textColor="#BAE6FD"
                 android:textSize="13sp" />
         </LinearLayout>

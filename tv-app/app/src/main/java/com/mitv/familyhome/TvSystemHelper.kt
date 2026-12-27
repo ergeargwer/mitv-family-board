@@ -44,14 +44,16 @@ object TvSystemHelper {
         }
     }
 
-    fun launchAirScreen(context: Context) {
+    fun launchIphoneMirror(context: Context) {
+        // TV Mirror（開源 AirPlay receiver）優先；未安裝時退回既有 AirScreen（保留不移除）
         val candidates = listOf(
+            "io.github.ronakshishangia.tvmirror",
             "com.ionitech.airscreen",
             "com.ionitech.airscreen.tv",
             "com.waxrain.airplayer"
         )
         if (!launchFirstAvailable(context, candidates, keywordFallback = "airscreen")) {
-            Toast.makeText(context, "找不到 AirScreen，請確認已安裝", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "找不到 iPhone 鏡像程式，請確認已安裝", Toast.LENGTH_LONG).show()
         }
     }
 

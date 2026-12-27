@@ -109,7 +109,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         cardYoutube.setOnClickListener { TvSystemHelper.launchYouTube(this) }
-        cardAirScreen.setOnClickListener { TvSystemHelper.launchAirScreen(this) }
+        cardAirScreen.setOnClickListener { TvSystemHelper.launchIphoneMirror(this) }
         cardInputSource.setOnClickListener { TvSystemHelper.showInputSourcePicker(this) }
         cardMessageBoard.setOnClickListener {
             startActivity(Intent(this, MessageBoardActivity::class.java))
