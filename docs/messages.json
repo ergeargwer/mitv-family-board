@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-26T18:11:47+08:00",
+  "updatedAt": "2026-12-27T23:26:51+08:00",
   "messages": [
     {
       "id": "msg_1798279814868_76s3",
@@ -8,13 +8,6 @@
       "image": "images\/1798279812938_ijlcb.jpg",
       "createdAt": "2026-12-26T10:10:14.868Z",
       "pinned": false
-    },
-    {
-      "id": "msg_welcome_001",
-      "text": "歡迎使用阿嬤的電視留言板！用手機打開網頁即可留言與傳照片，約 1 分鐘內就會出現在客廳電視上。",
-      "image": "images\/welcome-card.svg",
-      "createdAt": "2026-12-24T22:50:00+08:00",
-      "pinned": true
     }
   ]
 }
