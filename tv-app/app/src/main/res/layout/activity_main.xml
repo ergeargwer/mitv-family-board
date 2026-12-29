@@ -195,6 +195,7 @@
             android:id="@+id/cardMessageBoard"
             android:layout_width="0dp"
             android:layout_height="match_parent"
+            android:layout_marginEnd="16dp"
             android:layout_weight="1"
             android:background="@drawable/bg_tile_board"
             android:clickable="true"
@@ -225,6 +226,42 @@
                 android:layout_marginTop="2dp"
                 android:text="查看全部留言"
                 android:textColor="#BBF7D0"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/cardAskAiSetup"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@drawable/bg_tile_askai"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="🤖"
+                android:textSize="36sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="問 AI 設定"
+                android:textColor="#FFFFFF"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="手機掃 QR 設定"
+                android:textColor="#99F6E4"
                 android:textSize="13sp" />
         </LinearLayout>
     </LinearLayout>

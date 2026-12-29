@@ -1,0 +1,17 @@
+[Unit]
+Description=Ask AI relay for MiTV (Gemini, LAN only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/ask-ai-relay
+ExecStart=/usr/bin/python3 %h/ask-ai-relay/relay.py
+Restart=on-failure
+RestartSec=5
+# key/密語只讀同目錄 .env（chmod 600），不寫入 unit
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

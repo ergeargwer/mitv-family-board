@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""中繼本機測試：mock Gemini 上游，驗證全流程與錯誤路徑。"""
+import base64
+import io
+import json
+import os
+import stat
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+import unittest
+import urllib.error
+import urllib.request
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import relay  # noqa: E402
+
+
+def make_wav_b64(seconds=0.2, rate=16000):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * int(rate * seconds))
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+class MockGemini(BaseHTTPRequestHandler):
+    mode = "ok"  # ok | upstream_error | tts_error | bad_json
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        is_tts = "tts" in self.path
+        if MockGemini.mode == "upstream_error":
+            return self._json(500, {"error": "boom"})
+        if is_tts:
+            if MockGemini.mode == "tts_error":
+                return self._json(500, {"error": "tts boom"})
+            pcm = b"\x10\x00" * 2400  # 0.1s @24kHz
+            return self._json(200, {"candidates": [{"content": {"parts": [
+                {"inlineData": {"mimeType": "audio/L16;rate=24000",
+                                "data": base64.b64encode(pcm).decode()}}]}}]})
+        # 問答：確認收到音訊或問題
+        parts = body["contents"][0]["parts"]
+        has_audio = any("inline_data" in p for p in parts)
+        answer = {"transcript": "今天天氣好嗎" if has_audio else "你好",
+                  "answer": "阿嬤，今天天氣不錯，適合出去走走，記得帶水喔。"}
+        text = "not json" if MockGemini.mode == "bad_json" else json.dumps(answer, ensure_ascii=False)
+        return self._json(200, {
+            "candidates": [{"content": {"parts": [{"text": text}]}}],
+            "usageMetadata": {"totalTokenCount": 321},
+        })
+
+    def _json(self, status, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class RelayTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mock = ThreadingHTTPServer(("127.0.0.1", 0), MockGemini)
+        threading.Thread(target=cls.mock.serve_forever, daemon=True).start()
+        cls.mock_url = f"http://127.0.0.1:{cls.mock.server_address[1]}"
+        cls.servers = []
+        cls.base = cls._start_relay({
+            "GEMINI_API_KEY": "test-key", "RELAY_SECRET": "s3cret",
+            "GEMINI_BASE_URL": cls.mock_url,
+        })
+        cls.base_nokey = cls._start_relay({
+            "RELAY_SECRET": "s3cret", "GEMINI_BASE_URL": cls.mock_url,
+        })
+
+    @classmethod
+    def _start_relay(cls, env):
+        env = dict(env, RELAY_BIND="127.0.0.1", RELAY_PORT="0")
+        cfg = relay.Config(environ=env, env_file=Path("/nonexistent/.env"))
+        server = ThreadingHTTPServer(("127.0.0.1", 0),
+                                     relay.make_handler(cfg, relay.RateLimiter(20, 200),
+                                                        relay.GeminiClient(cfg)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cls.servers.append(server)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def setUp(self):
+        MockGemini.mode = "ok"
+
+    def call(self, base, path, payload=None, secret="s3cret"):
+        req = urllib.request.Request(
+            base + path,
+            data=json.dumps(payload).encode() if payload is not None else None,
+            headers={"Content-Type": "application/json", "X-Relay-Secret": secret},
+            method="POST" if payload is not None else "GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_health(self):
+        status, body = self.call(self.base, "/health")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"] and body["key_configured"])
+
+    def test_ask_audio_full_flow(self):
+        status, body = self.call(self.base, "/ask",
+                                 {"audio_base64": make_wav_b64(),
+                                  "audio_mime_type": "audio/wav", "history": []})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["transcript"], "今天天氣好嗎")
+        self.assertIn("阿嬤", body["answer"])
+        wav = base64.b64decode(body["audio_base64"])
+        with wave.open(io.BytesIO(wav)) as w:
+            self.assertEqual(w.getframerate(), 24000)
+            self.assertGreater(w.getnframes(), 0)
+
+    def test_ask_question_text(self):
+        status, body = self.call(self.base, "/ask", {"question": "你好", "history": []})
+        self.assertEqual(status, 200)
+        self.assertTrue(body["audio_base64"])
+
+    def test_wrong_secret(self):
+        status, body = self.call(self.base, "/ask", {"question": "hi"}, secret="wrong")
+        self.assertEqual((status, body["error"]["code"]), (401, "unauthorized"))
+
+    def test_missing_key(self):
+        status, body = self.call(self.base_nokey, "/ask", {"question": "hi"})
+        self.assertEqual((status, body["error"]["code"]), (503, "config_missing_key"))
+
+    def test_bad_request(self):
+        status, body = self.call(self.base, "/ask", {"history": []})
+        self.assertEqual((status, body["error"]["code"]), (400, "bad_request"))
+        status, body = self.call(self.base, "/ask", {"audio_base64": "!!!"})
+        self.assertEqual(body["error"]["code"], "bad_request")
+
+    def test_upstream_error(self):
+        MockGemini.mode = "upstream_error"
+        status, body = self.call(self.base, "/ask", {"question": "hi"})
+        self.assertEqual((status, body["error"]["code"]), (502, "upstream_error"))
+
+    def test_tts_error_keeps_answer(self):
+        MockGemini.mode = "tts_error"
+        status, body = self.call(self.base, "/ask", {"question": "hi"})
+        self.assertEqual((status, body["error"]["code"]), (502, "tts_error"))
+        self.assertTrue(body["answer"])
+        self.assertIsNone(body["audio_base64"])
+
+    def test_bad_upstream_json(self):
+        MockGemini.mode = "bad_json"
+        status, body = self.call(self.base, "/ask", {"question": "hi"})
+        self.assertEqual(body["error"]["code"], "upstream_bad_response")
+
+    def _start_setup_relay(self):
+        tmp = tempfile.mkdtemp()
+        env_file = Path(tmp) / ".env"
+        env_file.write_text("RELAY_SECRET=s3cret\nGEMINI_API_KEY=\nOTHER=keepme\n")
+        os.chmod(env_file, 0o600)
+        cfg = relay.Config(environ={"RELAY_BIND": "127.0.0.1", "RELAY_PORT": "0",
+                                    "GEMINI_BASE_URL": self.mock_url},
+                           env_file=env_file)
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            relay.make_handler(cfg, relay.RateLimiter(20, 200),
+                               relay.GeminiClient(cfg)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.servers.append(server)
+        return f"http://127.0.0.1:{server.server_address[1]}", env_file
+
+    def _raw(self, url, data=None, secret=None):
+        headers = {}
+        if secret:
+            headers["X-Relay-Secret"] = secret
+        if data is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        req = urllib.request.Request(url, data=data, headers=headers,
+                                     method="POST" if data is not None else "GET")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def test_setup_flow_fake_key(self):
+        base, env_file = self._start_setup_relay()
+        # 無密語不能開始
+        status, _ = self.call(base, "/setup/start", {}, secret="wrong")
+        self.assertEqual(status, 401)
+        # 開始 -> 取得一次性 URL
+        status, body = self.call(base, "/setup/start", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["expires_in"], 300)
+        setup_url = body["setup_url"]
+        token = urllib.parse.parse_qs(
+            urllib.parse.urlparse(setup_url).query)["token"][0]
+        # 手機頁面可開（GET 不消耗 token）
+        status, html = self._raw(base + "/setup?token=" + token)
+        self.assertEqual(status, 200)
+        self.assertIn("貼上 Gemini API key", html)
+        # 送假 key -> 寫入 .env、保留其他變數、chmod 600、health 熱載入
+        data = urllib.parse.urlencode(
+            {"token": token, "api_key": "fake-key-for-test-123"}).encode()
+        status, html = self._raw(base + "/setup/submit", data=data)
+        self.assertEqual(status, 200)
+        self.assertIn("設定完成", html)
+        self.assertNotIn("fake-key-for-test-123", html)
+        content = env_file.read_text()
+        self.assertIn("GEMINI_API_KEY=fake-key-for-test-123", content)
+        self.assertIn("OTHER=keepme", content)
+        self.assertEqual(stat.S_IMODE(os.stat(env_file).st_mode), 0o600)
+        status, body = self.call(base, "/health")
+        self.assertTrue(body["key_configured"])
+        # token 一次性：重用拒絕
+        status, _ = self._raw(base + "/setup/submit", data=data)
+        self.assertEqual(status, 403)
+        status, _ = self._raw(base + "/setup?token=" + token)
+        self.assertEqual(status, 403)
+
+    def test_setup_token_expiry_and_wrong(self):
+        tokens = relay.SetupTokens(ttl=60)
+        token = tokens.issue(now=1000.0)
+        self.assertTrue(tokens.valid(token, now=1030.0))
+        self.assertFalse(tokens.valid(token, now=1061.0))
+        self.assertFalse(tokens.consume("wrong-token", now=1030.0))
+        self.assertFalse(tokens.valid(token, now=1030.0))  # 失敗也作廢
+        token2 = tokens.issue(now=2000.0)
+        self.assertTrue(tokens.consume(token2, now=2010.0))
+        self.assertFalse(tokens.consume(token2, now=2010.0))
+
+    def test_rate_limit(self):
+        limiter = relay.RateLimiter(per_minute=2, daily=10)
+        limiter.check(); limiter.check()
+        with self.assertRaises(relay.RelayError) as ctx:
+            limiter.check()
+        self.assertEqual(ctx.exception.code, "rate_limited")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

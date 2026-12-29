@@ -18,3 +18,5 @@ tv-app/local.properties
 
 # 例外：電視 App 固定 debug 簽章（非正式簽章，僅供覆蓋更新）
 !tv-app/debug.keystore
+
+__pycache__/

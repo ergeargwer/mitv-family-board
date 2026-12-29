@@ -1,0 +1,546 @@
+#!/usr/bin/env python3
+"""小米電視「問 AI」Mac 中繼服務（規格 specs/ask-ai-spec.md v0.2 §2.2）。
+
+單一 Python 標準函式庫服務：
+- POST /ask  {audio_base64, audio_mime_type?, history[]} 或 {question, history[]}
+             -> {transcript, answer, audio_base64(wav), audio_mime_type}
+- GET  /health -> {ok, key_configured, secret_configured, model, tts_model}
+- POST /setup/start（需密語）-> {setup_url, expires_in}：一次性 token，5 分鐘失效
+- GET  /setup?token=...  手機繁中設定頁（貼 Gemini key）
+- POST /setup/submit      驗 token 後寫入 .env 並熱載入，key 不回顯、不寫 log
+
+安全：只綁區網介面、共享密語 header、來源網段限制、每分鐘/每日請求上限。
+Gemini API key 只讀同目錄 .env（chmod 600），不進 repo、不寫 log。
+Log 只記時間/耗時/token/成敗，不記問答全文。
+"""
+import base64
+import hmac
+import io
+import ipaddress
+import json
+import os
+import secrets
+import struct
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import wave
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+VERSION = "0.2.0"
+SETUP_TOKEN_TTL = 300  # 秒，一次性
+BASE_DIR = Path(__file__).resolve().parent
+
+SYSTEM_PROMPT = (
+    "你是陪伴阿嬤聊天的 AI 助手。使用者是阿嬤，可能用台語或國語混雜、語速較慢地說話，"
+    "請先理解她問的意思，再回答。"
+    "規則：一律繁體中文、口語、短句；回答控制在 80 到 150 字；"
+    "不要用條列符號、星號或任何 Markdown 格式，因為回答會被唸出來；"
+    "稱呼她為阿嬤，語氣親切；不知道就老實說不知道，不要編造；"
+    "涉及醫療、用藥、財務時只給一般資訊，並建議問家人或醫師；"
+    "不要提供操作電視或手機的危險步驟，也不要執行任何系統操作。"
+    "如果需要長答案，先給結論，最後問要不要說詳細一點。"
+    "請只輸出 JSON：transcript 是你聽到的問題（用繁體中文寫出），answer 是你的回答。"
+)
+
+
+def load_env(path: Path) -> dict:
+    env = {}
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env[k.strip()] = v.strip().strip('"').strip("'")
+    return env
+
+
+class Config:
+    def __init__(self, environ=None, env_file=None):
+        self.env_file = Path(env_file) if env_file else (BASE_DIR / ".env")
+        file_env = load_env(self.env_file)
+        src = dict(file_env)
+        src.update(environ if environ is not None else os.environ)
+
+        def get(k, default=""):
+            return src.get(k, default) or default
+
+        self.bind = get("RELAY_BIND", "192.168.50.226")
+        self.port = int(get("RELAY_PORT", "8791"))
+        self.secret = get("RELAY_SECRET")
+        self.api_key = get("GEMINI_API_KEY")
+        self.model = get("GEMINI_MODEL", "gemini-3.1-flash-lite")
+        self.tts_model = get("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
+        self.tts_voice = get("GEMINI_TTS_VOICE", "Kore")
+        self.base_url = get(
+            "GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"
+        ).rstrip("/")
+        self.allowed_networks = [
+            ipaddress.ip_network(n.strip())
+            for n in get("RELAY_ALLOWED_NETWORKS", "192.168.50.0/24,127.0.0.0/8").split(",")
+            if n.strip()
+        ]
+        self.rate_per_minute = int(get("RELAY_RATE_PER_MINUTE", "20"))
+        self.daily_limit = int(get("RELAY_DAILY_LIMIT", "200"))
+        self.max_audio_bytes = int(get("RELAY_MAX_AUDIO_BYTES", str(8 * 1024 * 1024)))
+        self.upstream_timeout = float(get("RELAY_UPSTREAM_TIMEOUT", "20"))
+
+
+class RelayError(Exception):
+    def __init__(self, status, code, message, extra=None):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+        self.extra = extra or {}
+
+
+class RateLimiter:
+    def __init__(self, per_minute, daily):
+        self.per_minute, self.daily = per_minute, daily
+        self.lock = threading.Lock()
+        self.minute = deque()
+        self.day_key = None
+        self.day_count = 0
+
+    def check(self, now=None):
+        now = now or time.time()
+        with self.lock:
+            while self.minute and self.minute[0] <= now - 60:
+                self.minute.popleft()
+            day = time.strftime("%Y-%m-%d", time.localtime(now))
+            if day != self.day_key:
+                self.day_key, self.day_count = day, 0
+            if len(self.minute) >= self.per_minute:
+                raise RelayError(429, "rate_limited", "請求太頻繁，請稍後再試")
+            if self.day_count >= self.daily:
+                raise RelayError(429, "daily_limit", "今天的請求次數已達上限")
+            self.minute.append(now)
+            self.day_count += 1
+
+
+def pcm_to_wav(pcm: bytes, rate=24000, channels=1, sampwidth=2) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(sampwidth)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+class GeminiClient:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+
+    def _call(self, model, payload):
+        url = f"{self.cfg.base_url}/models/{model}:generateContent"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": self.cfg.api_key,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.cfg.upstream_timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raise RelayError(502, "upstream_error", f"Gemini 回傳錯誤（HTTP {e.code}）")
+        except (TimeoutError, urllib.error.URLError) as e:
+            reason = getattr(e, "reason", e)
+            if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+                raise RelayError(504, "upstream_timeout", "AI 想太久了，請再問一次")
+            raise RelayError(502, "upstream_error", "連不上 AI 服務")
+
+    @staticmethod
+    def _parts(resp):
+        try:
+            return resp["candidates"][0]["content"]["parts"]
+        except (KeyError, IndexError, TypeError):
+            raise RelayError(502, "upstream_bad_response", "AI 回傳格式異常")
+
+    def ask(self, audio_b64, audio_mime, question, history):
+        parts = []
+        for turn in history[-10:]:
+            role = "阿嬤" if turn.get("role") == "user" else "助手"
+            parts.append({"text": f"（先前對話）{role}：{str(turn.get('content',''))[:500]}"})
+        if audio_b64:
+            parts.append({"text": "請聽這段錄音，理解阿嬤的問題並回答。"})
+            parts.append({"inline_data": {"mime_type": audio_mime, "data": audio_b64}})
+        else:
+            parts.append({"text": f"阿嬤的問題：{question}"})
+        payload = {
+            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {
+                "maxOutputTokens": 600,
+                "responseMimeType": "application/json",
+                "responseSchema": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "transcript": {"type": "STRING"},
+                        "answer": {"type": "STRING"},
+                    },
+                    "required": ["transcript", "answer"],
+                },
+            },
+        }
+        resp = self._call(self.cfg.model, payload)
+        text = "".join(p.get("text", "") for p in self._parts(resp))
+        try:
+            data = json.loads(text)
+            transcript = str(data["transcript"]).strip()
+            answer = str(data["answer"]).strip()
+        except (ValueError, KeyError, TypeError):
+            raise RelayError(502, "upstream_bad_response", "AI 回傳格式異常")
+        if not answer:
+            raise RelayError(502, "upstream_bad_response", "AI 沒有回答")
+        usage = resp.get("usageMetadata", {})
+        return transcript or (question or ""), answer, usage.get("totalTokenCount")
+
+    def synthesize(self, text):
+        payload = {
+            "contents": [{
+                "parts": [{
+                    "text": "請用台灣國語、語速略慢、親切溫暖的語氣唸出這段話：\n" + text
+                }]
+            }],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {"voiceName": self.cfg.tts_voice}
+                    }
+                },
+            },
+        }
+        try:
+            resp = self._call(self.cfg.tts_model, payload)
+            parts = self._parts(resp)
+        except RelayError as e:
+            raise RelayError(e.status, "tts_error", "語音合成失敗")
+        for part in parts:
+            inline = part.get("inlineData") or part.get("inline_data")
+            if inline and inline.get("data"):
+                pcm = base64.b64decode(inline["data"])
+                mime = inline.get("mimeType") or inline.get("mime_type") or ""
+                rate = 24000
+                for token in mime.split(";"):
+                    token = token.strip()
+                    if token.startswith("rate="):
+                        try:
+                            rate = int(token[5:])
+                        except ValueError:
+                            pass
+                if "wav" in mime:
+                    return pcm, "audio/wav"
+                return pcm_to_wav(pcm, rate=rate), "audio/wav"
+        raise RelayError(502, "tts_error", "語音合成失敗")
+
+
+def log_event(**fields):
+    fields["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    print(json.dumps(fields, ensure_ascii=False), flush=True)
+
+
+class SetupTokens:
+    """一次性設定 token：同時只保留最新一個，5 分鐘失效，用過即廢。"""
+
+    def __init__(self, ttl=SETUP_TOKEN_TTL):
+        self.ttl = ttl
+        self.lock = threading.Lock()
+        self.token = None
+        self.expires_at = 0.0
+
+    def issue(self, now=None):
+        now = now or time.time()
+        with self.lock:
+            self.token = secrets.token_urlsafe(24)
+            self.expires_at = now + self.ttl
+            return self.token
+
+    def valid(self, token, now=None):
+        now = now or time.time()
+        with self.lock:
+            return bool(token) and self.token is not None \
+                and hmac.compare_digest(token, self.token) and now < self.expires_at
+
+    def consume(self, token, now=None):
+        """驗證並作廢（成功或失敗都作廢，防重放/試探）。"""
+        now = now or time.time()
+        with self.lock:
+            ok = bool(token) and self.token is not None \
+                and hmac.compare_digest(token, self.token) and now < self.expires_at
+            self.token = None
+            self.expires_at = 0.0
+            return ok
+
+
+def write_env_key(env_file: Path, key_name: str, value: str):
+    """把 key 寫入 .env（保留其他行、原子寫入、chmod 600）。value 不寫 log。"""
+    lines = []
+    if env_file.is_file():
+        lines = env_file.read_text(encoding="utf-8").splitlines()
+    replaced = False
+    out = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith(key_name + "=") and not stripped.startswith("#"):
+            if not replaced:
+                out.append(f"{key_name}={value}")
+                replaced = True
+            # 重複的同名行丟棄，避免舊值殘留
+        else:
+            out.append(line)
+    if not replaced:
+        out.append(f"{key_name}={value}")
+    tmp = env_file.with_suffix(env_file.suffix + ".tmp")
+    tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, env_file)
+    os.chmod(env_file, 0o600)
+
+
+SETUP_PAGE = """<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>問 AI 設定</title>
+<style>body{font-family:sans-serif;margin:0;padding:24px;background:#0f172a;color:#e2e8f0}
+h1{font-size:24px}p{line-height:1.6}input{width:100%;box-sizing:border-box;padding:14px;
+font-size:16px;border-radius:10px;border:1px solid #475569;background:#1e293b;color:#fff}
+button{width:100%;padding:16px;margin-top:16px;font-size:18px;border:0;border-radius:10px;
+background:#16a34a;color:#fff}</style></head><body>
+<h1>🤖 問 AI 設定</h1>
+<p>請貼上 Gemini API key，按下儲存後電視會顯示「設定完成」。<br>
+這個頁面只能用一次，5 分鐘內有效。Key 只存家中 Mac，不會顯示在電視上。</p>
+<form method="post" action="/setup/submit">
+<input type="hidden" name="token" value="{token}">
+<input type="password" name="api_key" placeholder="貼上 Gemini API key" autocomplete="off" required>
+<button type="submit">儲存</button>
+</form></body></html>"""
+
+SETUP_DONE_PAGE = """<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>設定完成</title>
+<style>body{font-family:sans-serif;margin:0;padding:24px;background:#0f172a;color:#e2e8f0}
+h1{font-size:24px}p{line-height:1.6}</style></head><body>
+<h1>✅ 設定完成</h1><p>Gemini key 已存入家中 Mac，電視畫面會顯示完成。可以關閉這個頁面了。</p>
+</body></html>"""
+
+SETUP_ERROR_PAGE = """<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>連結失效</title>
+<style>body{font-family:sans-serif;margin:0;padding:24px;background:#0f172a;color:#e2e8f0}
+h1{font-size:24px}p{line-height:1.6}</style></head><body>
+<h1>⚠️ 連結已失效</h1><p>這個設定連結已過期或已使用。請回電視重新按「問 AI 設定」，再掃一次 QR Code。</p>
+</body></html>"""
+
+
+def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
+                 setup_tokens: SetupTokens = None):
+    setup_tokens = setup_tokens or SetupTokens()
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):  # 不用預設 log（避免記路徑外資訊）
+            pass
+
+        def _send_json(self, status, obj):
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_html(self, status, html):
+            body = html.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _check_subnet(self):
+            try:
+                ip = ipaddress.ip_address(self.client_address[0])
+            except ValueError:
+                raise RelayError(403, "forbidden_subnet", "來源不允許")
+            if not any(ip in net for net in cfg.allowed_networks):
+                raise RelayError(403, "forbidden_subnet", "來源不允許")
+
+        def _check_secret(self):
+            if not cfg.secret:
+                raise RelayError(503, "config_missing_secret", "中繼尚未設定共享密語")
+            given = self.headers.get("X-Relay-Secret", "")
+            if not hmac.compare_digest(given, cfg.secret):
+                raise RelayError(401, "unauthorized", "密語不正確")
+
+        def do_GET(self):
+            start = time.time()
+            try:
+                self._check_subnet()
+                parsed = urllib.parse.urlparse(self.path)
+                if parsed.path == "/setup":
+                    token = urllib.parse.parse_qs(parsed.query).get("token", [""])[0]
+                    if setup_tokens.valid(token):
+                        self._send_html(200, SETUP_PAGE.replace(
+                            "{token}", urllib.parse.quote(token, safe="")))
+                        log_event(event="setup_page", status=200,
+                                  duration_ms=int((time.time() - start) * 1000))
+                    else:
+                        self._send_html(403, SETUP_ERROR_PAGE)
+                        log_event(event="setup_page", status=403, code="setup_token_invalid",
+                                  duration_ms=int((time.time() - start) * 1000))
+                    return
+                if parsed.path != "/health":
+                    raise RelayError(404, "not_found", "找不到這個路徑")
+                self._send_json(200, {
+                    "ok": True,
+                    "version": VERSION,
+                    "key_configured": bool(cfg.api_key),
+                    "secret_configured": bool(cfg.secret),
+                    "model": cfg.model,
+                    "tts_model": cfg.tts_model,
+                })
+                log_event(event="health", status=200,
+                          duration_ms=int((time.time() - start) * 1000))
+            except RelayError as e:
+                self._send_json(e.status, {"error": {"code": e.code, "message": e.message}})
+                log_event(event="health", status=e.status, code=e.code,
+                          duration_ms=int((time.time() - start) * 1000))
+
+        def do_POST(self):
+            start = time.time()
+            tokens = None
+            try:
+                self._check_subnet()
+                if self.path == "/setup/start":
+                    self._check_secret()
+                    token = setup_tokens.issue()
+                    host = cfg.bind if cfg.bind not in ("0.0.0.0", "::") \
+                        else (self.headers.get("Host") or f"127.0.0.1:{cfg.port}").split(":")[0]
+                    setup_url = f"http://{host}:{cfg.port}/setup?token={token}"
+                    self._send_json(200, {"setup_url": setup_url,
+                                          "expires_in": setup_tokens.ttl})
+                    log_event(event="setup_start", status=200,
+                              duration_ms=int((time.time() - start) * 1000))
+                    return
+                if self.path == "/setup/submit":
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if length <= 0 or length > 8192:
+                        raise RelayError(413, "payload_too_large", "請求內容太大或為空")
+                    form = urllib.parse.parse_qs(
+                        self.rfile.read(length).decode("utf-8", "replace"))
+                    token = form.get("token", [""])[0]
+                    api_key = form.get("api_key", [""])[0].strip()
+                    if not setup_tokens.consume(token):
+                        self._send_html(403, SETUP_ERROR_PAGE)
+                        log_event(event="setup_submit", status=403,
+                                  code="setup_token_invalid",
+                                  duration_ms=int((time.time() - start) * 1000))
+                        return
+                    if not (10 <= len(api_key) <= 200) \
+                            or any(c.isspace() for c in api_key):
+                        self._send_html(400, SETUP_ERROR_PAGE)
+                        log_event(event="setup_submit", status=400, code="bad_key_format",
+                                  duration_ms=int((time.time() - start) * 1000))
+                        return
+                    write_env_key(cfg.env_file, "GEMINI_API_KEY", api_key)
+                    cfg.api_key = api_key  # 熱載入，不需重啟
+                    self._send_html(200, SETUP_DONE_PAGE)
+                    log_event(event="setup_submit", status=200,
+                              duration_ms=int((time.time() - start) * 1000))
+                    return
+                if self.path != "/ask":
+                    raise RelayError(404, "not_found", "找不到這個路徑")
+                self._check_secret()
+                if not cfg.api_key:
+                    raise RelayError(503, "config_missing_key",
+                                     "中繼尚未設定 Gemini API key，請在 Mac 本機填入 .env")
+                limiter.check()
+                length = int(self.headers.get("Content-Length") or 0)
+                if length <= 0 or length > cfg.max_audio_bytes * 2:
+                    raise RelayError(413, "payload_too_large", "請求內容太大或為空")
+                raw = self.rfile.read(length)
+                try:
+                    body = json.loads(raw.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    raise RelayError(400, "bad_request", "JSON 格式錯誤")
+                audio_b64 = body.get("audio_base64") or ""
+                audio_mime = body.get("audio_mime_type") or "audio/wav"
+                question = (body.get("question") or "").strip()
+                history = body.get("history") or []
+                if not isinstance(history, list):
+                    raise RelayError(400, "bad_request", "history 格式錯誤")
+                if audio_b64:
+                    try:
+                        decoded_len = len(base64.b64decode(audio_b64, validate=True))
+                    except Exception:
+                        raise RelayError(400, "bad_request", "audio_base64 格式錯誤")
+                    if decoded_len == 0 or decoded_len > cfg.max_audio_bytes:
+                        raise RelayError(413, "payload_too_large", "錄音太大或為空")
+                elif not question:
+                    raise RelayError(400, "bad_request", "需要 audio_base64 或 question")
+
+                transcript, answer, tokens = client.ask(
+                    audio_b64, audio_mime, question, history)
+                try:
+                    audio, mime = client.synthesize(answer)
+                except RelayError as e:
+                    # 回答已取得：回傳文字＋明確錯誤碼，電視可先大字顯示
+                    self._send_json(e.status, {
+                        "transcript": transcript,
+                        "answer": answer,
+                        "audio_base64": None,
+                        "error": {"code": e.code, "message": e.message},
+                    })
+                    log_event(event="ask", status=e.status, code=e.code, tokens=tokens,
+                              duration_ms=int((time.time() - start) * 1000))
+                    return
+                self._send_json(200, {
+                    "transcript": transcript,
+                    "answer": answer,
+                    "audio_base64": base64.b64encode(audio).decode("ascii"),
+                    "audio_mime_type": mime,
+                })
+                log_event(event="ask", status=200, tokens=tokens,
+                          duration_ms=int((time.time() - start) * 1000))
+            except RelayError as e:
+                payload = {"error": {"code": e.code, "message": e.message}}
+                payload.update(e.extra)
+                self._send_json(e.status, payload)
+                log_event(event="ask", status=e.status, code=e.code, tokens=tokens,
+                          duration_ms=int((time.time() - start) * 1000))
+            except BrokenPipeError:
+                pass
+
+    return Handler
+
+
+def main():
+    cfg = Config()
+    limiter = RateLimiter(cfg.rate_per_minute, cfg.daily_limit)
+    server = ThreadingHTTPServer((cfg.bind, cfg.port),
+                                 make_handler(cfg, limiter, GeminiClient(cfg)))
+    log_event(event="start", bind=cfg.bind, port=cfg.port,
+              key_configured=bool(cfg.api_key), secret_configured=bool(cfg.secret),
+              model=cfg.model, tts_model=cfg.tts_model, version=VERSION)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())
