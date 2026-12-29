@@ -66,12 +66,13 @@ class AskAiSetupActivity : AppCompatActivity() {
     private val pollRunnable: Runnable = object : Runnable {
         override fun run() {
             if (!polling) return
+            val self: Runnable = this
             uiScope.launch {
                 val configured = withContext(Dispatchers.IO) { fetchKeyConfigured() }
                 if (polling && configured == true && !forceReset) {
                     showDone()
                 } else if (polling) {
-                    handler.postDelayed(this@AskAiSetupActivity.pollRunnable, 3000L)
+                    handler.postDelayed(self, 3000L)
                 }
             }
         }
