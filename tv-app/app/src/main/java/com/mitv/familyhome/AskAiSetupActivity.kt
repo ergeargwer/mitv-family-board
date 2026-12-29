@@ -63,7 +63,7 @@ class AskAiSetupActivity : AppCompatActivity() {
         }
     }
 
-    private val pollRunnable = object : Runnable {
+    private val pollRunnable: Runnable = object : Runnable {
         override fun run() {
             if (!polling) return
             uiScope.launch {
