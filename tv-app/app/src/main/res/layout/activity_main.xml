@@ -213,7 +213,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="阿嬤的電視留言板"
+                android:text="阿嬤留言板"
                 android:textColor="#FFFFFF"
                 android:textSize="22sp"
                 android:textStyle="bold" />
@@ -242,7 +242,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="阿嬤的電視留言板 · 最新留言"
+            android:text="阿嬤留言板 · 最新留言"
             android:textColor="#E2E8F0"
             android:textSize="18sp"
             android:textStyle="bold" />
