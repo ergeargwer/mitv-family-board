@@ -80,11 +80,11 @@
             android:textSize="15sp" />
     </LinearLayout>
 
-    <!-- 四大核心功能卡片 -->
+    <!-- 主要功能：YouTube 與 KTV 大方塊 -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="156dp"
-        android:layout_marginTop="22dp"
+        android:layout_height="196dp"
+        android:layout_marginTop="20dp"
         android:orientation="horizontal">
 
         <LinearLayout
@@ -97,6 +97,8 @@
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
+            android:nextFocusRight="@id/cardInputSource"
+            android:nextFocusDown="@id/cardAirScreen"
             android:orientation="vertical"
             android:padding="16dp">
 
@@ -105,65 +107,37 @@
                 android:layout_height="wrap_content"
                 android:text="▶"
                 android:textColor="#FFFFFF"
-                android:textSize="38sp" />
+                android:textSize="56sp" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="8dp"
                 android:text="YouTube"
                 android:textColor="#FFFFFF"
-                android:textSize="22sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/cardAirScreen"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_marginEnd="16dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_tile_airscreen"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:orientation="vertical"
-            android:padding="16dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="📱"
-                android:textSize="36sp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="iPhone 鏡像"
-                android:textColor="#FFFFFF"
-                android:textSize="20sp"
+                android:textSize="34sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="TV Mirror"
-                android:textColor="#BAE6FD"
-                android:textSize="13sp" />
+                android:text="看影片"
+                android:textColor="#FFCDD2"
+                android:textSize="16sp" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/cardInputSource"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_marginEnd="16dp"
             android:layout_weight="1"
             android:background="@drawable/bg_tile_source"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
+            android:nextFocusLeft="@id/cardYoutube"
+            android:nextFocusDown="@id/cardAskAiSetup"
             android:orientation="vertical"
             android:padding="16dp">
 
@@ -171,15 +145,15 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="🎤"
-                android:textSize="36sp" />
+                android:textSize="52sp" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="8dp"
                 android:text="KTV"
                 android:textColor="#FFFFFF"
-                android:textSize="20sp"
+                android:textSize="34sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -188,81 +162,148 @@
                 android:layout_marginTop="2dp"
                 android:text="HDMI 2 · 點唱機"
                 android:textColor="#DDD6FE"
-                android:textSize="13sp" />
+                android:textSize="16sp" />
         </LinearLayout>
+    </LinearLayout>
+
+    <!-- 小功能列：iPhone 鏡像、問 AI、阿嬤留言板 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="92dp"
+        android:layout_marginTop="14dp"
+        android:orientation="horizontal">
 
         <LinearLayout
-            android:id="@+id/cardMessageBoard"
+            android:id="@+id/cardAirScreen"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_marginEnd="16dp"
+            android:layout_marginEnd="14dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_tile_board"
+            android:background="@drawable/bg_tile_airscreen"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:orientation="vertical"
-            android:padding="16dp">
+            android:nextFocusUp="@id/cardYoutube"
+            android:nextFocusRight="@id/cardAskAiSetup"
+            android:orientation="horizontal"
+            android:padding="12dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="📋"
-                android:textSize="36sp" />
+                android:text="📱"
+                android:textSize="28sp" />
 
-            <TextView
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="阿嬤留言板"
-                android:textColor="#FFFFFF"
-                android:textSize="22sp"
-                android:textStyle="bold" />
+                android:layout_marginStart="12dp"
+                android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/tvBoardCountHint"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="查看全部留言"
-                android:textColor="#BBF7D0"
-                android:textSize="13sp" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="iPhone 鏡像"
+                    android:textColor="#FFFFFF"
+                    android:textSize="19sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="TV Mirror"
+                    android:textColor="#BAE6FD"
+                    android:textSize="12sp" />
+            </LinearLayout>
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/cardAskAiSetup"
             android:layout_width="0dp"
             android:layout_height="match_parent"
+            android:layout_marginEnd="14dp"
             android:layout_weight="1"
             android:background="@drawable/bg_tile_askai"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:orientation="vertical"
-            android:padding="16dp">
+            android:nextFocusUp="@id/cardInputSource"
+            android:nextFocusLeft="@id/cardAirScreen"
+            android:nextFocusRight="@id/cardMessageBoard"
+            android:orientation="horizontal"
+            android:padding="12dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="🤖"
-                android:textSize="36sp" />
+                android:textSize="28sp" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="問 AI"
+                    android:textColor="#FFFFFF"
+                    android:textSize="19sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="手機掃 QR 設定"
+                    android:textColor="#99F6E4"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/cardMessageBoard"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@drawable/bg_tile_board"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:nextFocusUp="@id/cardInputSource"
+            android:nextFocusLeft="@id/cardAskAiSetup"
+            android:orientation="horizontal"
+            android:padding="12dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="問 AI 設定"
-                android:textColor="#FFFFFF"
-                android:textSize="20sp"
-                android:textStyle="bold" />
+                android:text="📋"
+                android:textSize="28sp" />
 
-            <TextView
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="手機掃 QR 設定"
-                android:textColor="#99F6E4"
-                android:textSize="13sp" />
+                android:layout_marginStart="12dp"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="阿嬤留言板"
+                    android:textColor="#FFFFFF"
+                    android:textSize="19sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvBoardCountHint"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="查看全部留言"
+                    android:textColor="#BBF7D0"
+                    android:textSize="12sp" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 
@@ -270,7 +311,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
+        android:layout_marginTop="18dp"
         android:layout_marginBottom="10dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
