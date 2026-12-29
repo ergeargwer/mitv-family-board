@@ -170,14 +170,14 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="🔌"
+                android:text="🎤"
                 android:textSize="36sp" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="訊號源切換"
+                android:text="KTV"
                 android:textColor="#FFFFFF"
                 android:textSize="20sp"
                 android:textStyle="bold" />
@@ -186,7 +186,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="HDMI / AV"
+                android:text="HDMI 2 · 點唱機"
                 android:textColor="#DDD6FE"
                 android:textSize="13sp" />
         </LinearLayout>

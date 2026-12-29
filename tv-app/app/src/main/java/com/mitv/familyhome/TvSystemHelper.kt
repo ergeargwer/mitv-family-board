@@ -66,6 +66,23 @@ object TvSystemHelper {
         }
     }
 
+    /** KTV tile：預設直接切換 HDMI2（點唱機）；找不到 HDMI2 時退回訊號源選擇器。 */
+    fun switchToKtv(context: Context) {
+        val tvManager = context.getSystemService(Context.TV_INPUT_SERVICE) as? TvInputManager
+        val inputs = runCatching { tvManager?.tvInputList.orEmpty() }.getOrDefault(emptyList())
+        val hdmi2 = inputs.firstOrNull { info ->
+            val label = info.loadLabel(context)?.toString().orEmpty()
+            val normalized = (label + " " + info.id).uppercase()
+                .replace(" ", "").replace("_", "").replace("-", "")
+            normalized.contains("HDMI2")
+        }
+        if (hdmi2 != null) {
+            switchToTvInput(context, hdmi2)
+        } else {
+            showInputSourcePicker(context)
+        }
+    }
+
     fun showInputSourcePicker(context: Context) {
         val tvManager = context.getSystemService(Context.TV_INPUT_SERVICE) as? TvInputManager
         val inputs = runCatching {
