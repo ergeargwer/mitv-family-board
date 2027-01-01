@@ -11,8 +11,8 @@ android {
         applicationId = "com.mitv.familyhome"
         minSdk = 21
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.2.8"
+        versionCode = 13
+        versionName = "1.2.9"
 
         buildConfigField(
             "String",

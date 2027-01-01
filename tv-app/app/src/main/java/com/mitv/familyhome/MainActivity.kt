@@ -116,7 +116,7 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, MessageBoardActivity::class.java))
         }
         cardAskAiSetup.setOnClickListener {
-            startActivity(Intent(this, AskAiSetupActivity::class.java))
+            startActivity(Intent(this, AskAiActivity::class.java))
         }
 
         btnRefresh.setOnClickListener { syncMessages(showToastOnResult = true) }
