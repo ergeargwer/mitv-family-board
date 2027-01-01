@@ -32,6 +32,7 @@ def make_wav_b64(seconds=0.2, rate=16000):
 class MockGemini(BaseHTTPRequestHandler):
     mode = "ok"  # ok | upstream_error | tts_error | bad_json
     last_tts_body = None
+    last_ask_body = None
 
     def log_message(self, *a):
         pass
@@ -50,6 +51,7 @@ class MockGemini(BaseHTTPRequestHandler):
                 {"inlineData": {"mimeType": "audio/L16;rate=24000",
                                 "data": base64.b64encode(pcm).decode()}}]}}]})
         # 問答：確認收到音訊或問題
+        MockGemini.last_ask_body = body
         parts = body["contents"][0]["parts"]
         has_audio = any("inline_data" in p for p in parts)
         answer = {"transcript": "今天天氣好嗎" if has_audio else "你好",
@@ -148,6 +150,22 @@ class RelayTest(unittest.TestCase):
         self.assertNotIn("systemInstruction", tts)
         speech = tts["generationConfig"]["speechConfig"]
         self.assertEqual(speech["languageCode"], "cmn-TW")
+
+    def test_maps_grounding_and_home_location(self):
+        status, _ = self.call(self.base, "/ask",
+                              {"question": "附近有藥局嗎", "history": []})
+        self.assertEqual(status, 200)
+        body = MockGemini.last_ask_body
+        self.assertEqual(body["tools"], [{"googleMaps": {}}])
+        latlng = body["toolConfig"]["retrievalConfig"]["latLng"]
+        self.assertAlmostEqual(latlng["latitude"], relay.HOME_LAT)
+        self.assertAlmostEqual(latlng["longitude"], relay.HOME_LNG)
+        prompt = body["systemInstruction"]["parts"][0]["text"]
+        self.assertIn("鶯歌區香賓街", prompt)
+        self.assertIn("Google Maps", prompt)
+        status, health = self.call(self.base, "/health")
+        self.assertTrue(health["maps_grounding"])
+        self.assertIn("香賓街", health["home_label"])
 
     def test_wrong_secret(self):
         status, body = self.call(self.base, "/ask", {"question": "hi"}, secret="wrong")

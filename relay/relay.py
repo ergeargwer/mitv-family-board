@@ -50,6 +50,12 @@ SYSTEM_PROMPT = (
     "稱呼她為阿嬤，語氣親切；不知道就老實說不知道，不要編造；"
     "涉及醫療、用藥、財務時只給一般資訊，並建議問家人或醫師；"
     "不要提供操作電視或手機的危險步驟，也不要執行任何系統操作。"
+    "地理位置：阿嬤家在新北市鶯歌區香賓街。問附近地點、店家、景點、"
+    "怎麼去、路線、距離、天氣時，以這個位置為出發點，用 Google Maps "
+    "地圖資料查證後再回答；距離與時間只說地圖查到的約略值，查不到就"
+    "老實說不確定，不要編造店名、地址或營業時間。天氣以鶯歌區為準，"
+    "沒有即時資料時明說是一般提醒。規劃出門時依序說目的地、大概多遠、"
+    "怎麼去、要帶什麼，一次只講一個重點。"
     "如果需要長答案，先給結論，最後問要不要說詳細一點。"
     "請只輸出 JSON：transcript 是你聽到的問題（用繁體中文寫出），answer 是你的回答。"
 )
@@ -100,6 +106,9 @@ class Config:
         ]
         self.rate_per_minute = int(get("RELAY_RATE_PER_MINUTE", "20"))
         self.daily_limit = int(get("RELAY_DAILY_LIMIT", "200"))
+        self.home_label = get("HOME_LABEL", HOME_LABEL)
+        self.home_lat = float(get("HOME_LAT", str(HOME_LAT)))
+        self.home_lng = float(get("HOME_LNG", str(HOME_LNG)))
         self.max_audio_bytes = int(get("RELAY_MAX_AUDIO_BYTES", str(8 * 1024 * 1024)))
         self.upstream_timeout = float(get("RELAY_UPSTREAM_TIMEOUT", "20"))
 
@@ -188,23 +197,43 @@ class GeminiClient:
             parts.append({"inline_data": {"mime_type": audio_mime, "data": audio_b64}})
         else:
             parts.append({"text": f"阿嬤的問題：{question}"})
-        payload = {
-            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {
-                "maxOutputTokens": 600,
-                "responseMimeType": "application/json",
-                "responseSchema": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "transcript": {"type": "STRING"},
-                        "answer": {"type": "STRING"},
+        def build_payload(use_maps):
+            payload = {
+                "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                "contents": [{"role": "user", "parts": parts}],
+                "generationConfig": {
+                    "maxOutputTokens": 600,
+                    "responseMimeType": "application/json",
+                    "responseSchema": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "transcript": {"type": "STRING"},
+                            "answer": {"type": "STRING"},
+                        },
+                        "required": ["transcript", "answer"],
                     },
-                    "required": ["transcript", "answer"],
                 },
-            },
-        }
-        resp = self._call(self.cfg.model, payload)
+            }
+            if use_maps:
+                # Grounding with Google Maps：附近/路線類問題由模型自動查地圖，
+                # 位置基準為香賓街約值座標（見 HOME_LAT/HOME_LNG）。
+                payload["tools"] = [{"googleMaps": {}}]
+                payload["toolConfig"] = {"retrievalConfig": {
+                    "latLng": {"latitude": self.cfg.home_lat,
+                               "longitude": self.cfg.home_lng},
+                    "languageCode": "zh-TW",
+                }}
+            return payload
+
+        try:
+            resp = self._call(self.cfg.model, build_payload(use_maps=True))
+        except RelayError as e:
+            if e.code != "upstream_error":
+                raise
+            # 地圖 grounding 若被模型/帳號拒絕，降級為無地圖再試一次，
+            # 問 AI 本身不能因此整個不能用。
+            log_event(event="maps_grounding_fallback", code=e.code)
+            resp = self._call(self.cfg.model, build_payload(use_maps=False))
         text = "".join(p.get("text", "") for p in self._parts(resp))
         try:
             data = json.loads(text)
@@ -423,6 +452,8 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                     "secret_configured": bool(cfg.secret),
                     "model": cfg.model,
                     "tts_model": cfg.tts_model,
+                    "home_label": cfg.home_label,
+                    "maps_grounding": True,
                 })
                 log_event(event="health", status=200,
                           duration_ms=int((time.time() - start) * 1000))

@@ -3,6 +3,8 @@ package com.mitv.familyhome
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.media.MediaPlayer
 import android.os.Bundle
 import android.util.Base64
@@ -100,30 +102,61 @@ class AskAiActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
+        fun pillBg(normal: String, focused: String, radius: Int): StateListDrawable {
+            fun shape(fill: String, stroke: String?, strokeW: Int) = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(radius).toFloat()
+                setColor(Color.parseColor(fill))
+                if (stroke != null) setStroke(dp(strokeW), Color.parseColor(stroke))
+            }
+            return StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused),
+                    shape(focused, "#FFFFFF", 4))
+                addState(intArrayOf(android.R.attr.state_pressed),
+                    shape(focused, "#FFFFFF", 4))
+                addState(intArrayOf(), shape(normal, "#334155", 1))
+            }
+        }
+        fun styleBtn(b: Button, normal: String, focused: String) {
+            b.background = pillBg(normal, focused, 999)
+            b.setTextColor(Color.WHITE)
+            b.stateListAnimator = null
+            b.setOnFocusChangeListener { v, hasFocus ->
+                v.animate().scaleX(if (hasFocus) 1.08f else 1f)
+                    .scaleY(if (hasFocus) 1.08f else 1f).setDuration(120).start()
+                v.elevation = if (hasFocus) dp(12).toFloat() else dp(2).toFloat()
+            }
+        }
         btnAsk = Button(this).apply {
             text = "🎤 開始說話"
-            textSize = 24f
+            textSize = 26f
             isFocusable = true
-            setPadding(dp(32), dp(16), dp(32), dp(16))
+            setPadding(dp(40), dp(18), dp(40), dp(18))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, dp(24), 0) }
             setOnClickListener { startAsk() }
         }
+        styleBtn(btnAsk, "#1D4ED8", "#2563EB")
         btnSetup = Button(this).apply {
             text = "⚙"
             textSize = 28f
             isFocusable = true
             contentDescription = "設定"
-            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setPadding(dp(18), dp(10), dp(18), dp(10))
             setOnClickListener {
                 startActivity(Intent(this@AskAiActivity, AskAiSetupActivity::class.java))
             }
         }
+        styleBtn(btnSetup, "#1E293B", "#334155")
         val btnExit = Button(this).apply {
             text = "結束"
-            textSize = 20f
+            textSize = 22f
             isFocusable = true
-            setPadding(dp(24), dp(16), dp(24), dp(16))
+            setPadding(dp(36), dp(18), dp(36), dp(18))
             setOnClickListener { finish() }
         }
+        styleBtn(btnExit, "#1E293B", "#475569")
         row.addView(btnAsk); row.addView(btnExit)
         root.addView(row)
         val frame = FrameLayout(this)
