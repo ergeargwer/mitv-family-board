@@ -1,5 +1,13 @@
 {
   "version": 1,
-  "updatedAt": "2027-01-01T07:33:54.261Z",
-  "messages": []
+  "updatedAt": "2027-01-01T07:35:05.876Z",
+  "messages": [
+    {
+      "id": "msg_1798788905107_kqsa",
+      "text": "",
+      "image": "images/1798788902856_gt8jk.jpg",
+      "createdAt": "2027-01-01T07:35:05.107Z",
+      "pinned": false
+    }
+  ]
 }
