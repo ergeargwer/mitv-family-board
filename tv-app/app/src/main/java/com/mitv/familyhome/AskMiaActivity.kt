@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -28,9 +29,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 問 Mia（原型）：語音辨識（VoiceInput）→ Mac 中繼 POST /ask-mia {question, history}
- * → 中繼把問題寫入佇列等 Mia 回答（經 SSH 寫回回答檔），回來後大字顯示＋TTS。
- * 真 Mia 自動喚醒尚未接：Mia 不在時中繼逾時回 202，畫面顯示已送出待回覆。
+ * 問 Mia（原型）：語音辨識（VoiceInput）→ Mac 中繼 POST /ask-mia {stream:true}
+ * → 立即播放 ack「收到，我查一下」（B 感知延遲 <1 秒）→ 輪詢 GET /ask-mia/<id>
+ * → 回答分句 audio_segments 逐句大字顯示＋播放（串流補答）。
+ * 真 Mia 自動喚醒已接（hook 長連線等待佇列，推送式）。
  * 必須從主畫面「問 Mia」進入後按「開始說話」（遙控器語音鍵是系統搜尋）。
  */
 class AskMiaActivity : AppCompatActivity() {
@@ -205,7 +207,7 @@ class AskMiaActivity : AppCompatActivity() {
         v.start(
             onResult = { question ->
                 tvQuestion.text = "你問：$question"
-                tvAnswer.text = "已送給 Mia，等她回覆…"
+                tvAnswer.text = "收到，我查一下…"
                 askRelay(question)
             },
             onError = { message ->
@@ -217,16 +219,18 @@ class AskMiaActivity : AppCompatActivity() {
 
     private fun askRelay(question: String) {
         uiScope.launch {
-            val result = withContext(Dispatchers.IO) {
+            // B 立即回應：stream 模式中繼立即回 ack 語音，不等 Mia 回答
+            val ack = withContext(Dispatchers.IO) {
                 try {
                     val body = JSONObject().apply {
                         put("question", question)
                         put("history", history)
+                        put("stream", true)
                     }
                     val conn = (URL("$relayBase/ask-mia").openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
                         connectTimeout = 10000
-                        readTimeout = 130000 // 等 Mia 回答（中繼預設等 90 秒）
+                        readTimeout = 15000
                         doOutput = true
                         setRequestProperty("X-Relay-Secret", relaySecret)
                         setRequestProperty("Content-Type", "application/json")
@@ -239,30 +243,95 @@ class AskMiaActivity : AppCompatActivity() {
                     -1 to JSONObject().put("error", JSONObject().put("message", e.message ?: "連線失敗"))
                 }
             }
-            btnAsk.isEnabled = true
-            btnAsk.text = "🎤 再問一句"
-            btnAsk.requestFocus()
-            val (code, json) = result
-            if (code == 202) {
-                tvAnswer.text = json.optString("message")
-                    .ifBlank { "問題已送給 Mia，她還沒回覆，請稍後再試。" }
+            val (ackCode, ackJson) = ack
+            if (ackCode == 200) { // 舊版中繼直接回回答
+                showAnswer(question, ackJson)
                 return@launch
             }
-            val answer = json.optString("answer")
-            if (answer.isNotBlank()) {
-                tvAnswer.text = answer
-                history.put(JSONObject().put("role", "user").put("content", question))
-                history.put(JSONObject().put("role", "assistant").put("content", answer))
-                val audio = json.optString("audio_base64")
-                if (audio.isNotBlank()) playAudio(audio)
-            } else {
-                val msg = json.optJSONObject("error")?.optString("message").orEmpty()
+            val qid = ackJson.optString("id")
+            if (ackCode != 202 || qid.isBlank()) {
+                finishAsk()
+                val msg = ackJson.optJSONObject("error")?.optString("message").orEmpty()
                 tvAnswer.text = if (msg.isNotBlank()) "現在無法回答：$msg" else "現在無法回答，請稍後再試。"
+                return@launch
             }
+            val ackAudio = ackJson.optString("ack_audio_base64")
+            if (ackAudio.isNotBlank()) playAudio(ackAudio)
+            // 輪詢回答（區網 2 秒一次，上限約 150 秒）
+            var waited = 0
+            while (waited < 150_000) {
+                delay(2000); waited += 2000
+                val result = withContext(Dispatchers.IO) {
+                    try {
+                        val conn = (URL("$relayBase/ask-mia/$qid").openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 5000
+                            readTimeout = 60000 // 含分句 TTS 合成
+                            setRequestProperty("X-Relay-Secret", relaySecret)
+                        }
+                        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+                        val text = stream?.bufferedReader()?.readText().orEmpty()
+                        conn.responseCode to JSONObject(text)
+                    } catch (e: Exception) {
+                        -1 to JSONObject()
+                    }
+                }
+                val (code, json) = result
+                if (code == 200 || json.optString("answer").isNotBlank()) {
+                    showAnswer(question, json)
+                    return@launch
+                }
+                if (code == 404) break
+            }
+            finishAsk()
+            tvAnswer.text = "問題已送給 Mia，她還沒回覆，請稍後再問一次。"
         }
     }
 
-    private fun playAudio(base64: String) {
+    private fun finishAsk() {
+        btnAsk.isEnabled = true
+        btnAsk.text = "🎤 再問一句"
+        btnAsk.requestFocus()
+    }
+
+    private fun showAnswer(question: String, json: JSONObject) {
+        finishAsk()
+        val answer = json.optString("answer")
+        if (answer.isBlank()) {
+            val msg = json.optJSONObject("error")?.optString("message").orEmpty()
+            tvAnswer.text = if (msg.isNotBlank()) "現在無法回答：$msg" else "現在無法回答，請稍後再試。"
+            return
+        }
+        history.put(JSONObject().put("role", "user").put("content", question))
+        history.put(JSONObject().put("role", "assistant").put("content", answer))
+        val segments = json.optJSONArray("audio_segments")
+        if (segments != null && segments.length() > 0) {
+            // 串流補答：逐句顯示＋播放
+            tvAnswer.text = ""
+            playSegments(segments, 0)
+        } else {
+            tvAnswer.text = answer
+            val audio = json.optString("audio_base64")
+            if (audio.isNotBlank()) playAudio(audio)
+        }
+    }
+
+    private fun playSegments(segments: JSONArray, index: Int) {
+        if (index >= segments.length()) return
+        val seg = segments.optJSONObject(index) ?: return
+        val text = seg.optString("text")
+        if (text.isNotBlank()) {
+            tvAnswer.text = if (tvAnswer.text.isNullOrBlank()) text
+                            else "${tvAnswer.text}$text"
+        }
+        val audio = seg.optString("audio_base64")
+        if (audio.isBlank()) {
+            playSegments(segments, index + 1)
+            return
+        }
+        playAudio(audio) { playSegments(segments, index + 1) }
+    }
+
+    private fun playAudio(base64: String, onDone: (() -> Unit)? = null) {
         try {
             val bytes = Base64.decode(base64, Base64.DEFAULT)
             val file = File(cacheDir, "ask-mia-answer.audio")
@@ -271,8 +340,8 @@ class AskMiaActivity : AppCompatActivity() {
             player = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
                 setOnPreparedListener { it.start() }
-                setOnCompletionListener { stopPlayer() }
-                setOnErrorListener { _, _, _ -> stopPlayer(); true }
+                setOnCompletionListener { stopPlayer(); onDone?.invoke() }
+                setOnErrorListener { _, _, _ -> stopPlayer(); onDone?.invoke(); true }
                 prepareAsync()
             }
         } catch (e: Exception) {

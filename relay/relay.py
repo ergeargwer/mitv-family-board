@@ -8,7 +8,11 @@
 - POST /ask-mia {question, history[]}（原型）：問題寫入 mia-queue/ 佇列，
   等 Mia 經 SSH 寫回 <id>.answer.json 後 TTS 回傳；逾時回 202 pending，
   GET /ask-mia/<id> 可再查。真 Mia 自動喚醒已接：hook ask-mia-queue-watch
-  每 10 秒輪詢佇列，有新問題喚醒 Mia 回答寫回（2027-01-01 啟用驗證）。
+  長連線等待佇列（推送式，2027-01-01 B+A 測試），有新問題立即喚醒 Mia。
+- B+A 延遲測試（v0.6.0，用戶 2027-01-01 核准）：POST /ask-mia 帶
+  {"stream": true} 立即回 202 {id, ack_text, ack_audio_base64}（「收到，
+  我查一下」預合成快取，感知延遲 <1 秒），電視再輪詢 GET /ask-mia/<id>，
+  回答以分句 audio_segments 回傳，電視逐句顯示＋播放（串流補答）。
 - 記憶強化（v0.5.0，用戶 2027-01-01 核准）：只存一行摘要不存原文，
   一般摘要 90 天過期、家人偏好長期、分人標記（阿嬤/復忠/未知，
   未知不存偏好），存 Mac 本機 memory.json（chmod 600，不上雲）。
@@ -40,7 +44,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 # 家的位置基準（用戶 2027-01-01 提供：新北市鶯歌區香賓街，門牌不記錄）。
 # 座標為街道中心約值（Google Maps 查證 2027-01-01），供 Maps grounding 定位；
 # 可用 .env 的 HOME_LAT/HOME_LNG/HOME_LABEL 覆寫。
@@ -599,6 +603,33 @@ def mia_cleanup(cfg, qid):
             pass
 
 
+ACK_TEXT = "收到，我查一下。"
+_ack_cache = {"audio": None, "mime": None}
+_ack_lock = threading.Lock()
+
+
+def split_sentences(text):
+    """分句供串流補答：依句末標點切分，過短片段併入前句，上限 8 段。"""
+    parts = [p.strip() for p in _re.findall(r"[^。！？!?…]+[。！？!?…]*", text or "")]
+    parts = [p for p in parts if p]
+    merged = []
+    for part in parts:
+        if merged and (len(merged[-1]) < 6 or len(part) < 6 or len(merged) >= 8):
+            merged[-1] += part
+        else:
+            merged.append(part)
+    return merged or ([text.strip()] if (text or "").strip() else [])
+
+
+def ack_audio(client):
+    """「收到，我查一下」預合成快取：首次合成後常駐，之後立即回傳。"""
+    with _ack_lock:
+        if _ack_cache["audio"] is None:
+            audio, mime = client.synthesize(ACK_TEXT)
+            _ack_cache["audio"], _ack_cache["mime"] = audio, mime
+        return _ack_cache["audio"], _ack_cache["mime"]
+
+
 def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                  setup_tokens: SetupTokens = None, memory_store=None):
     setup_tokens = setup_tokens or SetupTokens()
@@ -643,22 +674,32 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                 raise RelayError(401, "unauthorized", "密語不正確")
 
         def _send_mia_answer(self, qid, question, answer, start):
-            # Mia 回答原文 TTS（指令不進唸出文本，同 /ask）；TTS 失敗仍回文字
+            # B+A 串流補答：分句並行合成，電視逐句顯示＋播放；
+            # audio_base64 保留第一段相容舊版。TTS 失敗仍回文字。
+            sentences = split_sentences(answer)
             try:
-                audio, mime = client.synthesize(answer)
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=min(4, len(sentences))) as ex:
+                    audios = list(ex.map(client.synthesize, sentences))
             except RelayError as e:
                 self._send_json(e.status, {
                     "transcript": question, "answer": answer,
-                    "audio_base64": None, "mia": True, "prototype": True,
+                    "audio_base64": None, "audio_segments": [],
+                    "mia": True, "prototype": True,
                     "error": {"code": e.code, "message": e.message}})
                 log_event(event="ask_mia", status=e.status, code=e.code,
                           duration_ms=int((time.time() - start) * 1000))
                 return
+            segments = [{"text": text,
+                         "audio_base64": base64.b64encode(audio).decode("ascii"),
+                         "audio_mime_type": mime}
+                        for text, (audio, mime) in zip(sentences, audios)]
             self._send_json(200, {
                 "transcript": question, "answer": answer,
-                "audio_base64": base64.b64encode(audio).decode("ascii"),
-                "audio_mime_type": mime, "mia": True, "prototype": True})
-            log_event(event="ask_mia", status=200,
+                "audio_base64": segments[0]["audio_base64"] if segments else None,
+                "audio_mime_type": segments[0]["audio_mime_type"] if segments else None,
+                "audio_segments": segments, "mia": True, "prototype": True})
+            log_event(event="ask_mia", status=200, segments=len(segments),
                       duration_ms=int((time.time() - start) * 1000))
 
         def do_GET(self):
@@ -703,6 +744,8 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                     "home_label": cfg.home_label,
                     "maps_grounding": True,
                     "mia_queue": True,
+                    "mia_stream": True,
+                    "ack_cached": _ack_cache["audio"] is not None,
                     "memory": cfg.memory_enabled,
                     "memory_entries": memory_store.stats()["entries"]
                     if cfg.memory_enabled else 0,
@@ -780,6 +823,21 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                     if not question or not isinstance(history, list):
                         raise RelayError(400, "bad_request", "需要 question 文字")
                     qid = mia_enqueue(cfg, question, history)
+                    if body.get("stream"):
+                        # B 立即回應：ack 語音快取回傳，不等 Mia 回答
+                        try:
+                            audio, mime = ack_audio(client)
+                            ack_b64 = base64.b64encode(audio).decode("ascii")
+                        except RelayError:
+                            ack_b64, mime = None, None
+                        self._send_json(202, {
+                            "status": "pending", "id": qid, "prototype": True,
+                            "ack_text": ACK_TEXT, "ack_audio_base64": ack_b64,
+                            "ack_audio_mime_type": mime,
+                            "message": ACK_TEXT})
+                        log_event(event="ask_mia_ack", status=202,
+                                  duration_ms=int((time.time() - start) * 1000))
+                        return
                     answer = mia_wait_answer(cfg, qid, cfg.mia_wait_seconds)
                     if answer is None:
                         self._send_json(202, {
@@ -873,6 +931,14 @@ def main():
     limiter = RateLimiter(cfg.rate_per_minute, cfg.daily_limit)
     server = ThreadingHTTPServer((cfg.bind, cfg.port),
                                  make_handler(cfg, limiter, GeminiClient(cfg)))
+    if cfg.api_key:
+        def _prewarm():
+            try:
+                ack_audio(GeminiClient(cfg))
+                log_event(event="ack_prewarm", status=200)
+            except Exception as e:  # 預熱失敗不擋服務，首次 ack 再合成
+                log_event(event="ack_prewarm", status=502, code=type(e).__name__)
+        threading.Thread(target=_prewarm, daemon=True).start()
     log_event(event="start", bind=cfg.bind, port=cfg.port,
               key_configured=bool(cfg.api_key), secret_configured=bool(cfg.secret),
               model=cfg.model, tts_model=cfg.tts_model, version=VERSION)

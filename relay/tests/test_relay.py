@@ -222,6 +222,32 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(body["answer"], "我在喔。")
         self.assertTrue(body["audio_base64"])
 
+    def test_ask_mia_stream_ack_and_segments(self):
+        # B+A：stream 立即回 ack（不等回答），回答分句 segments 回傳
+        base, queue = self._start_mia_relay(wait=5)
+        t0 = time.time()
+        status, body = self.call(base, "/ask-mia",
+                                 {"question": "在嗎", "history": [], "stream": True})
+        self.assertLess(time.time() - t0, 2)
+        self.assertEqual((status, body["status"]), (202, "pending"))
+        self.assertEqual(body["ack_text"], "收到，我查一下。")
+        self.assertTrue(body["ack_audio_base64"])
+        qid = body["id"]
+        (queue / f"{qid}.answer.json").write_text(
+            json.dumps({"answer": "阿嬤，我在喔。今天天氣不錯，要不要去走走？"},
+                       ensure_ascii=False), encoding="utf-8")
+        status, body = self.call(base, f"/ask-mia/{qid}")
+        self.assertEqual(status, 200)
+        self.assertEqual([seg["text"] for seg in body["audio_segments"]],
+                         ["阿嬤，我在喔。", "今天天氣不錯，要不要去走走？"])
+        self.assertTrue(all(seg["audio_base64"] for seg in body["audio_segments"]))
+        self.assertEqual(body["audio_base64"], body["audio_segments"][0]["audio_base64"])
+
+    def test_split_sentences(self):
+        self.assertEqual(relay.split_sentences("好。嗯，我知道了！走吧？"),
+                         ["好。嗯，我知道了！走吧？"])
+        self.assertEqual(relay.split_sentences("沒有標點"), ["沒有標點"])
+
     def test_memory_summary_saved_and_recalled(self):
         tmp = Path(tempfile.mkdtemp()) / "memory.json"
         base = self._start_relay({
