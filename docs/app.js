@@ -120,7 +120,24 @@
     return null;
   }
 
+  // 連結即權限：家人連結 #t=<token> 開啟一次即自動儲存並清除網址列 token，免手動填寫
+  function importTokenFromHash() {
+    try {
+      const m = window.location.hash.match(/[#&]t=([^&]+)/);
+      if (!m) return null;
+      const token = decodeURIComponent(m[1]).trim();
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+      if (!token) return null;
+      const base = detectGitHubPagesInfo() || { owner: 'ergeargwer', repo: 'mitv-family-board', branch: 'main' };
+      const cfg = { ...base, token };
+      localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(cfg));
+      return cfg;
+    } catch { return null; }
+  }
+
   function loadConfig() {
+    const fromHash = importTokenFromHash();
+    if (fromHash) return fromHash;
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.CONFIG);
       if (raw) {
@@ -161,7 +178,7 @@
       modeBadge.textContent = '☁️ 已連線 GitHub';
       modeBadge.className = 'badge badge-github';
     } else if (isGitHubReadable()) {
-      modeBadge.textContent = '👁️ 唯讀（請填 Token）';
+      modeBadge.textContent = '👁️ 唯讀（請用家人連結開啟）';
       modeBadge.className = 'badge badge-readonly';
     } else {
       modeBadge.textContent = '🧪 本機預覽';
@@ -243,7 +260,7 @@
     try {
       if (isGitHubReadable()) {
         boardData = await fetchRemoteBoard();
-        setStatus(isGitHubWritable() ? '' : '目前為唯讀檢視模式，點右上角 ⚙️ 填入 Token 後即可發文。');
+        setStatus(isGitHubWritable() ? '' : '目前為唯讀檢視模式，請用家人專屬連結開啟一次即可留言（免填 Token）。');
       } else {
         const cached = localStorage.getItem(STORAGE_KEYS.LOCAL_DATA);
         if (cached) {
@@ -355,7 +372,7 @@
   // --- Mutations ---
   async function persistChange(updater, commitMsg) {
     if (isGitHubReadable() && !isGitHubWritable()) {
-      showToast('請先點右上角 ⚙️ 填入 GitHub Token');
+      showToast('請用家人專屬連結開啟一次即可留言');
       openModal('settingsModal');
       return false;
     }
