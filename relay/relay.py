@@ -13,6 +13,11 @@
   {"stream": true} 立即回 202 {id, ack_text, ack_audio_base64}（「收到，
   我查一下」預合成快取，感知延遲 <1 秒），電視再輪詢 GET /ask-mia/<id>，
   回答以分句 audio_segments 回傳，電視逐句顯示＋播放（串流補答）。
+- 交通天氣（v0.7.0，用戶 2027-01-01 核准）：/ask 自動附即時資料上下文，
+  天氣優先中央氣象署鶯歌鄉鎮預報（.env CWA_API_KEY，未填時 Open-Meteo
+  備援並明示來源），交通 TDX 鶯歌車站臺鐵即時班次＋香賓街口公車到站
+  （.env TDX_CLIENT_ID/SECRET）；快取（天氣30分/交通2分）＋429 退避，
+  查不到就省略該段，絕不編造。
 - 記憶強化（v0.5.0，用戶 2027-01-01 核准）：只存一行摘要不存原文，
   一般摘要 90 天過期、家人偏好長期、分人標記（阿嬤/復忠/未知，
   未知不存偏好），存 Mac 本機 memory.json（chmod 600，不上雲）。
@@ -44,7 +49,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 # 家的位置基準（用戶 2027-01-01 提供：新北市鶯歌區香賓街，門牌不記錄）。
 # 座標為街道中心約值（Google Maps 查證 2027-01-01），供 Maps grounding 定位；
 # 可用 .env 的 HOME_LAT/HOME_LNG/HOME_LABEL 覆寫。
@@ -63,10 +68,11 @@ SYSTEM_PROMPT = (
     "涉及醫療、用藥、財務時只給一般資訊，並建議問家人或醫師；"
     "不要提供操作電視或手機的危險步驟，也不要執行任何系統操作。"
     "地理位置：阿嬤家在新北市鶯歌區香賓街。問附近地點、店家、景點、"
-    "怎麼去、路線、距離、天氣時，以這個位置為出發點，用 Google Maps "
+    "怎麼去、路線、距離時，以這個位置為出發點，用 Google Maps "
     "地圖資料查證後再回答；距離與時間只說地圖查到的約略值，查不到就"
-    "老實說不確定，不要編造店名、地址或營業時間。天氣以鶯歌區為準，"
-    "沒有即時資料時明說是一般提醒。規劃出門時依序說目的地、大概多遠、"
+    "老實說不確定，不要編造店名、地址或營業時間。天氣與交通（火車、"
+    "公車）以鶯歌區為準，優先用下方附的即時資料並說出資料時間，"
+    "沒有附即時資料時明說查不到，不要編造班次或天氣。規劃出門時依序說目的地、大概多遠、"
     "怎麼去、要帶什麼，一次只講一個重點。"
     "如果需要長答案，先給結論，最後問要不要說詳細一點。"
     "請只輸出 JSON：transcript 是你聽到的問題（用繁體中文寫出），answer 是你的回答，"
@@ -138,6 +144,14 @@ class Config:
         self.memory_enabled = get("MEMORY_ENABLED", "1") not in ("0", "false", "no")
         self.memory_file = Path(get("MEMORY_FILE", str(BASE_DIR / "memory.json")))
         self.memory_retention_days = int(get("MEMORY_RETENTION_DAYS", "90"))
+        # 交通天氣即時資料：key 只讀 .env，不進 repo、不寫 log
+        self.live_enabled = get("LIVE_DATA_ENABLED", "1") not in ("0", "false", "no")
+        self.cwa_api_key = get("CWA_API_KEY")
+        self.tdx_client_id = get("TDX_CLIENT_ID")
+        self.tdx_client_secret = get("TDX_CLIENT_SECRET")
+        self.bus_station_id = get("BUS_STATION_ID", "73344")  # 香賓街口
+        self.bus_stop_label = get("BUS_STOP_LABEL", "香賓街口")
+        self.tra_station_name = get("TRA_STATION_NAME", "鶯歌")
 
 
 class RelayError(Exception):
@@ -295,6 +309,181 @@ class MemoryStore:
 
 
 
+def _http_json(url, headers=None, data=None, timeout=8):
+    req = urllib.request.Request(url, data=data, headers=headers or {},
+                                 method="POST" if data else "GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+class LiveData:
+    """即時天氣＋交通上下文（v0.7.0）：查不到回空字串，永不拋錯擋問答。
+
+    天氣：CWA_API_KEY 有填用中央氣象署鶯歌鄉鎮預報 F-D0047-069，
+    未填用 Open-Meteo 備援（上下文明示來源）。交通：TDX 臺鐵鶯歌站
+    即時班次＋香賓街口公車到站預估。快取與 429 退避避免打爆 API。
+    """
+
+    def __init__(self, cfg, fetch=None):
+        self.cfg = cfg
+        self.fetch = fetch or _http_json
+        self.lock = threading.Lock()
+        self.cache = {}          # key -> (expires_at, text)
+        self.tdx_token = None
+        self.tdx_token_exp = 0.0
+        self.tra_station_id = None
+
+    def _cached(self, key, ttl, producer):
+        now = time.time()
+        with self.lock:
+            hit = self.cache.get(key)
+            if hit and hit[0] > now:
+                return hit[1]
+        try:
+            text = producer()
+        except Exception as e:
+            code = getattr(e, "code", None)
+            log_event(event="live_data_error", key=key, code=code or type(e).__name__)
+            text = ""
+            ttl = 600 if code == 429 else 120  # 限流退避 10 分鐘
+        with self.lock:
+            self.cache[key] = (now + ttl, text)
+        return text
+
+    def weather(self):
+        return self._cached("weather", 1800,
+                            self._cwa_weather if self.cfg.cwa_api_key
+                            else self._openmeteo_weather)
+
+    def _cwa_weather(self):
+        q = urllib.parse.urlencode({
+            "Authorization": self.cfg.cwa_api_key, "format": "JSON",
+            "locationName": "鶯歌區"})
+        data = self.fetch(
+            "https://opendata.cwa.gov.tw/api/v1/rest/datastore/F-D0047-069?" + q)
+        loc = data["records"]["Locations"][0]["Location"][0]
+        want = {"Weather": "天氣", "Temperature": "氣溫",
+                "ProbabilityOfPrecipitation": "降雨機率",
+                "ApparentTemperature": "體感", "RelativeHumidity": "濕度"}
+        lines, start = [], ""
+        for el in loc.get("WeatherElement", []):
+            name = want.get(el.get("ElementName"))
+            times = el.get("Time") or []
+            if not name or not times:
+                continue
+            start = start or times[0].get("StartTime", "")
+            vals = times[0].get("ElementValue") or [{}]
+            v = next((str(x) for x in vals[0].values() if x not in ("", None)), "")
+            if v:
+                unit = "%" if "機率" in name or name == "濕度" else (
+                    "度" if "溫" in name or name == "體感" else "")
+                lines.append(f"{name}{v}{unit}")
+        if not lines:
+            return ""
+        return (f"中央氣象署鶯歌區鄉鎮預報（{start} 起）："
+                + "、".join(lines) + "。")
+
+    def _openmeteo_weather(self):
+        q = urllib.parse.urlencode({
+            "latitude": self.cfg.home_lat, "longitude": self.cfg.home_lng,
+            "current": "temperature_2m,relative_humidity_2m,weather_code",
+            "hourly": "precipitation_probability", "forecast_days": 1,
+            "timezone": "Asia/Taipei"})
+        data = self.fetch("https://api.open-meteo.com/v1/forecast?" + q)
+        cur = data.get("current") or {}
+        codes = {0: "晴天", 1: "大致晴朗", 2: "多雲", 3: "陰天", 45: "有霧",
+                 51: "毛毛雨", 53: "毛毛雨", 55: "毛毛雨", 61: "下雨",
+                 63: "下雨", 65: "大雨", 80: "陣雨", 81: "陣雨", 82: "大陣雨",
+                 95: "雷雨"}
+        desc = codes.get(cur.get("weather_code"), "")
+        pops = (data.get("hourly") or {}).get("precipitation_probability") or []
+        pop = max([p for p in pops[:12] if p is not None], default=None)
+        parts = [f"氣溫{cur.get('temperature_2m')}度"]
+        if desc:
+            parts.insert(0, desc)
+        if pop is not None:
+            parts.append(f"未來12小時最高降雨機率{pop}%")
+        return (f"鶯歌即時天氣（Open-Meteo 備援來源，{cur.get('time','')}）："
+                + "、".join(parts) + "。")
+
+    def _tdx_get(self, path):
+        now = time.time()
+        if not self.tdx_token or self.tdx_token_exp <= now:
+            body = urllib.parse.urlencode({
+                "grant_type": "client_credentials",
+                "client_id": self.cfg.tdx_client_id,
+                "client_secret": self.cfg.tdx_client_secret}).encode()
+            tok = self.fetch(
+                "https://tdx.transportdata.tw/auth/realms/TDXConnect/"
+                "protocol/openid-connect/token", data=body,
+                headers={"Content-Type": "application/x-www-form-urlencoded"})
+            self.tdx_token = tok["access_token"]
+            self.tdx_token_exp = now + int(tok.get("expires_in", 3600)) - 60
+        return self.fetch("https://tdx.transportdata.tw/api/" + path,
+                          headers={"Authorization": "Bearer " + self.tdx_token})
+
+    def transport(self):
+        if not (self.cfg.tdx_client_id and self.cfg.tdx_client_secret):
+            return ""
+        return self._cached("transport", 120, self._transport)
+
+    def _transport(self):
+        lines = []
+        if not self.tra_station_id:
+            stations = self._tdx_get(
+                "basic/v2/Rail/TRA/Station?$top=300&$format=JSON")
+            for st in stations:
+                if st.get("StationName", {}).get("Zh_tw") == self.cfg.tra_station_name:
+                    self.tra_station_id = st["StationID"]
+                    break
+        if self.tra_station_id:
+            board = self._tdx_get(
+                f"basic/v2/Rail/TRA/LiveBoard/Station/{self.tra_station_id}"
+                "?$top=8&$format=JSON")
+            trains = []
+            for t in sorted(board, key=lambda x: x.get("ScheduledDepartureTime", ""))[:4]:
+                delay = t.get("DelayTime") or 0
+                trains.append(
+                    f"{t.get('ScheduledDepartureTime','')[:5]} 往"
+                    f"{t.get('EndingStationName',{}).get('Zh_tw','')}"
+                    + (f"（晚{delay}分）" if delay else ""))
+            if trains:
+                lines.append(f"臺鐵{self.cfg.tra_station_name}站接下來："
+                             + "；".join(trains) + "。")
+        try:
+            etas = self._tdx_get(
+                "basic/v2/Bus/EstimatedTimeOfArrival/City/NewTaipei/"
+                f"PassThrough/Station/{self.cfg.bus_station_id}?$format=JSON")
+            buses = []
+            for b in etas:
+                est = b.get("EstimateTime")
+                if est is None:
+                    continue
+                buses.append((est, b.get("RouteName", {}).get("Zh_tw", "")))
+            buses.sort()
+            if buses:
+                lines.append(
+                    f"公車{self.cfg.bus_stop_label}站接下來："
+                    + "；".join(f"{r} 約{max(1, round(e/60))}分鐘"
+                                for e, r in buses[:4]) + "。")
+        except Exception as e:
+            log_event(event="live_data_error", key="bus",
+                      code=getattr(e, "code", type(e).__name__))
+        if not lines:
+            return ""
+        return "TDX 即時交通（" + time.strftime("%H:%M") + " 查詢）：" + "".join(lines)
+
+    def context(self):
+        if not self.cfg.live_enabled:
+            return ""
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fw = ex.submit(self.weather)
+            ft = ex.submit(self.transport)
+            parts = [fw.result(), ft.result()]
+        return "\n".join(p for p in parts if p)
+
+
 class GeminiClient:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -328,11 +517,15 @@ class GeminiClient:
         except (KeyError, IndexError, TypeError):
             raise RelayError(502, "upstream_bad_response", "AI 回傳格式異常")
 
-    def ask(self, audio_b64, audio_mime, question, history, memory_context=""):
+    def ask(self, audio_b64, audio_mime, question, history, memory_context="", live_context=""):
         parts = []
         if memory_context:
             parts.append({"text": "（先前記憶摘要，只供接話參考，不要逐條唸出）\n"
                                   + memory_context})
+        if live_context:
+            parts.append({"text": "（即時資料，只在問題與天氣或交通有關時"
+                                  "運用並說出資料時間，不要逐條唸出）\n"
+                                  + live_context})
         for turn in history[-10:]:
             role = "阿嬤" if turn.get("role") == "user" else "助手"
             parts.append({"text": f"（先前對話）{role}：{str(turn.get('content',''))[:500]}"})
@@ -631,10 +824,12 @@ def ack_audio(client):
 
 
 def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
-                 setup_tokens: SetupTokens = None, memory_store=None):
+                 setup_tokens: SetupTokens = None, memory_store=None,
+                 live_data=None):
     setup_tokens = setup_tokens or SetupTokens()
     memory_store = memory_store or MemoryStore(
         cfg.memory_file, retention_days=cfg.memory_retention_days)
+    live_data = live_data or LiveData(cfg)
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -751,6 +946,9 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                     if cfg.memory_enabled else 0,
                     "memory_retention_days": cfg.memory_retention_days,
                     "mia_wait_seconds": cfg.mia_wait_seconds,
+                    "weather_source": "cwa" if cfg.cwa_api_key else "open-meteo",
+                    "tdx_configured": bool(cfg.tdx_client_id
+                                           and cfg.tdx_client_secret),
                 })
                 log_event(event="health", status=200,
                           duration_ms=int((time.time() - start) * 1000))
@@ -884,7 +1082,8 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                     if cfg.memory_enabled else ""
                 transcript, answer, tokens, memory = client.ask(
                     audio_b64, audio_mime, question, history,
-                    memory_context=memory_context)
+                    memory_context=memory_context,
+                    live_context=live_data.context())
                 memory_saved = None
                 if cfg.memory_enabled and memory.get("summary"):
                     # 只存一行摘要不存原文；log 只記 kind 不記摘要內容

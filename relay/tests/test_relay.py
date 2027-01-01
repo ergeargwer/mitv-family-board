@@ -82,6 +82,7 @@ class RelayTest(unittest.TestCase):
         cls.servers = []
         cls.base = cls._start_relay({
             "GEMINI_API_KEY": "test-key", "RELAY_SECRET": "s3cret",
+            "LIVE_DATA_ENABLED": "0",
             "GEMINI_BASE_URL": cls.mock_url,
         })
         cls.base_nokey = cls._start_relay({
@@ -177,6 +178,7 @@ class RelayTest(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         base = self._start_relay({
             "GEMINI_API_KEY": "test-key", "RELAY_SECRET": "s3cret",
+            "LIVE_DATA_ENABLED": "0",
             "GEMINI_BASE_URL": self.mock_url,
             "MIA_QUEUE_DIR": tmp, "MIA_WAIT_SECONDS": str(wait),
         })
@@ -252,6 +254,7 @@ class RelayTest(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp()) / "memory.json"
         base = self._start_relay({
             "GEMINI_API_KEY": "test-key", "RELAY_SECRET": "s3cret",
+            "LIVE_DATA_ENABLED": "0",
             "GEMINI_BASE_URL": self.mock_url, "MEMORY_FILE": str(tmp)})
         status, _ = self.call(base, "/ask", {"question": "今天天氣好嗎，我想去公園", "history": []})
         self.assertEqual(status, 200)
@@ -417,6 +420,72 @@ class RelayTest(unittest.TestCase):
         with self.assertRaises(relay.RelayError) as ctx:
             limiter.check()
         self.assertEqual(ctx.exception.code, "rate_limited")
+
+
+class TestLiveData(unittest.TestCase):
+    def cfg(self, **kw):
+        env = {"RELAY_BIND": "127.0.0.1", "LIVE_DATA_ENABLED": "1"}
+        env.update(kw)
+        return relay.Config(environ=env, env_file=Path("/nonexistent/.env"))
+
+    def test_cwa_weather_parse_and_cache(self):
+        calls = []
+        def fetch(url, headers=None, data=None, timeout=8):
+            calls.append(url)
+            return {"records": {"Locations": [{"Location": [{"WeatherElement": [
+                {"ElementName": "Weather", "Time": [{"StartTime": "2027-01-01 18:00:00",
+                 "ElementValue": [{"Weather": "陰短暫雨"}]}]},
+                {"ElementName": "Temperature", "Time": [{"StartTime": "2027-01-01 18:00:00",
+                 "ElementValue": [{"Temperature": "15"}]}]},
+                {"ElementName": "ProbabilityOfPrecipitation", "Time": [
+                 {"StartTime": "2027-01-01 18:00:00",
+                  "ElementValue": [{"ProbabilityOfPrecipitation": "60"}]}]},
+            ]}]}]}}
+        live = relay.LiveData(self.cfg(CWA_API_KEY="k"), fetch=fetch)
+        out = live.weather()
+        self.assertIn("中央氣象署鶯歌區", out)
+        self.assertIn("陰短暫雨", out)
+        self.assertIn("降雨機率60%", out)
+        live.weather()
+        self.assertEqual(len(calls), 1)  # 快取
+
+    def test_openmeteo_fallback_labelled(self):
+        def fetch(url, headers=None, data=None, timeout=8):
+            return {"current": {"time": "2027-01-01T18:15", "temperature_2m": 15.2,
+                                "weather_code": 61},
+                    "hourly": {"precipitation_probability": [80, 70]}}
+        live = relay.LiveData(self.cfg(), fetch=fetch)
+        out = live.weather()
+        self.assertIn("Open-Meteo 備援", out)
+        self.assertIn("下雨", out)
+
+    def test_tdx_transport_parse(self):
+        def fetch(url, headers=None, data=None, timeout=8):
+            if "openid-connect" in url:
+                return {"access_token": "t", "expires_in": 3600}
+            if "TRA/Station?" in url:
+                return [{"StationID": "1060",
+                         "StationName": {"Zh_tw": "鶯歌"}}]
+            if "LiveBoard" in url:
+                return [{"ScheduledDepartureTime": "18:32:00", "DelayTime": 2,
+                         "EndingStationName": {"Zh_tw": "基隆"}}]
+            if "EstimatedTimeOfArrival" in url:
+                return [{"EstimateTime": 300,
+                         "RouteName": {"Zh_tw": "981"}}]
+            raise AssertionError(url)
+        live = relay.LiveData(self.cfg(TDX_CLIENT_ID="i", TDX_CLIENT_SECRET="s"),
+                              fetch=fetch)
+        out = live.transport()
+        self.assertIn("臺鐵鶯歌站", out)
+        self.assertIn("18:32 往基隆（晚2分）", out)
+        self.assertIn("981 約5分鐘", out)
+
+    def test_live_failure_never_raises(self):
+        def fetch(url, headers=None, data=None, timeout=8):
+            raise OSError("down")
+        live = relay.LiveData(self.cfg(TDX_CLIENT_ID="i", TDX_CLIENT_SECRET="s"),
+                              fetch=fetch)
+        self.assertEqual(live.context(), "")
 
 
 if __name__ == "__main__":
