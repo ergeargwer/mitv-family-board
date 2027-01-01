@@ -31,6 +31,7 @@ def make_wav_b64(seconds=0.2, rate=16000):
 
 class MockGemini(BaseHTTPRequestHandler):
     mode = "ok"  # ok | upstream_error | tts_error | bad_json
+    last_tts_body = None
 
     def log_message(self, *a):
         pass
@@ -41,6 +42,7 @@ class MockGemini(BaseHTTPRequestHandler):
         if MockGemini.mode == "upstream_error":
             return self._json(500, {"error": "boom"})
         if is_tts:
+            MockGemini.last_tts_body = body
             if MockGemini.mode == "tts_error":
                 return self._json(500, {"error": "tts boom"})
             pcm = b"\x10\x00" * 2400  # 0.1s @24kHz
@@ -130,6 +132,22 @@ class RelayTest(unittest.TestCase):
         status, body = self.call(self.base, "/ask", {"question": "你好", "history": []})
         self.assertEqual(status, 200)
         self.assertTrue(body["audio_base64"])
+
+    def test_tts_instruction_not_in_spoken_text(self):
+        # contents 必須恰為回答原文，否則 TTS 會把
+        # 「請用台灣國語、語速略慢…」指令唸出來（systemInstruction 實測被拒）。
+        status, body = self.call(self.base, "/ask", {"question": "你好", "history": []})
+        self.assertEqual(status, 200)
+        tts = MockGemini.last_tts_body
+        self.assertIsNotNone(tts)
+        spoken = "".join(p.get("text", "")
+                         for p in tts["contents"][0]["parts"])
+        self.assertEqual(spoken, body["answer"])
+        self.assertNotIn("台灣國語", spoken)
+        self.assertNotIn("語速", spoken)
+        self.assertNotIn("systemInstruction", tts)
+        speech = tts["generationConfig"]["speechConfig"]
+        self.assertEqual(speech["languageCode"], "cmn-TW")
 
     def test_wrong_secret(self):
         status, body = self.call(self.base, "/ask", {"question": "hi"}, secret="wrong")

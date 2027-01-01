@@ -32,7 +32,13 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
+# 家的位置基準（用戶 2027-01-01 提供：新北市鶯歌區香賓街，門牌不記錄）。
+# 座標為街道中心約值（Google Maps 查證 2027-01-01），供 Maps grounding 定位；
+# 可用 .env 的 HOME_LAT/HOME_LNG/HOME_LABEL 覆寫。
+HOME_LABEL = "新北市鶯歌區香賓街"
+HOME_LAT = 24.979
+HOME_LNG = 121.337
 SETUP_TOKEN_TTL = 300  # 秒，一次性
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -47,6 +53,12 @@ SYSTEM_PROMPT = (
     "如果需要長答案，先給結論，最後問要不要說詳細一點。"
     "請只輸出 JSON：transcript 是你聽到的問題（用繁體中文寫出），answer 是你的回答。"
 )
+
+# TTS 指令絕不拼進要唸的文本：拼進 contents 時模型會把
+# 「請用台灣國語、語速略慢…」本身唸出來（2027-01-01 實機回報）。
+# 改放 systemInstruction 實測被 TTS 模型拒絕（502），故 contents 只放回答原文，
+# 台灣國語改以 speechConfig.languageCode=cmn-TW 指定（實測可用）；
+# 語速無對應參數，以模型預設為準。
 
 
 def load_env(path: Path) -> dict:
@@ -208,13 +220,12 @@ class GeminiClient:
     def synthesize(self, text):
         payload = {
             "contents": [{
-                "parts": [{
-                    "text": "請用台灣國語、語速略慢、親切溫暖的語氣唸出這段話：\n" + text
-                }]
+                "parts": [{"text": text}]
             }],
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
                 "speechConfig": {
+                    "languageCode": "cmn-TW",
                     "voiceConfig": {
                         "prebuiltVoiceConfig": {"voiceName": self.cfg.tts_voice}
                     }
