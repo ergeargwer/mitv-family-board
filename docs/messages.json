@@ -1,13 +1,5 @@
 {
   "version": 1,
-  "updatedAt": "2027-01-01T07:29:59.608Z",
-  "messages": [
-    {
-      "id": "msg_1798788599104_0b73",
-      "text": "測試",
-      "image": "images/1798788596762_97tnu.jpg",
-      "createdAt": "2027-01-01T07:29:59.105Z",
-      "pinned": false
-    }
-  ]
+  "updatedAt": "2027-01-01T07:33:54.261Z",
+  "messages": []
 }
