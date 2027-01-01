@@ -163,6 +163,8 @@ class RelayTest(unittest.TestCase):
         prompt = body["systemInstruction"]["parts"][0]["text"]
         self.assertIn("鶯歌區香賓街", prompt)
         self.assertIn("Google Maps", prompt)
+        # Maps 與 JSON mime 不相容（實測 400），地圖模式不得帶 responseMimeType
+        self.assertNotIn("responseMimeType", body["generationConfig"])
         status, health = self.call(self.base, "/health")
         self.assertTrue(health["maps_grounding"])
         self.assertIn("香賓街", health["home_label"])
@@ -194,9 +196,11 @@ class RelayTest(unittest.TestCase):
         self.assertIsNone(body["audio_base64"])
 
     def test_bad_upstream_json(self):
+        # 地圖模式純文字：非 JSON 回覆整段當回答，不讓問 AI 整個失敗
         MockGemini.mode = "bad_json"
         status, body = self.call(self.base, "/ask", {"question": "hi"})
-        self.assertEqual(body["error"]["code"], "upstream_bad_response")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["answer"], "not json")
 
     def _start_setup_relay(self):
         tmp = tempfile.mkdtemp()

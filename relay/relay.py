@@ -217,6 +217,10 @@ class GeminiClient:
             if use_maps:
                 # Grounding with Google Maps：附近/路線類問題由模型自動查地圖，
                 # 位置基準為香賓街約值座標（見 HOME_LAT/HOME_LNG）。
+                # Maps 工具與 responseMimeType=application/json 不相容
+                # （2027-01-01 實測 HTTP 400），地圖模式改純文字輸出，
+                # 靠 system prompt 的 JSON 指示＋寬容解析取 transcript/answer。
+                payload["generationConfig"] = {"maxOutputTokens": 600}
                 payload["tools"] = [{"googleMaps": {}}]
                 payload["toolConfig"] = {"retrievalConfig": {
                     "latLng": {"latitude": self.cfg.home_lat,
@@ -234,12 +238,25 @@ class GeminiClient:
             # 問 AI 本身不能因此整個不能用。
             log_event(event="maps_grounding_fallback", code=e.code)
             resp = self._call(self.cfg.model, build_payload(use_maps=False))
-        text = "".join(p.get("text", "") for p in self._parts(resp))
-        try:
-            data = json.loads(text)
-            transcript = str(data["transcript"]).strip()
+        text = "".join(p.get("text", "") for p in self._parts(resp)).strip()
+        # 寬容解析：地圖模式為純文字，可能包 code fence 或前後雜字；
+        # 解析不到 JSON 時整段當回答，transcript 用原問題（音訊時為空）。
+        candidate = text.strip("`").strip()
+        if candidate.lower().startswith("json"):
+            candidate = candidate[4:].strip()
+        start, end = candidate.find("{"), candidate.rfind("}")
+        data = None
+        if start >= 0 and end > start:
+            try:
+                data = json.loads(candidate[start:end + 1])
+            except ValueError:
+                data = None
+        if isinstance(data, dict) and data.get("answer"):
+            transcript = str(data.get("transcript", "")).strip()
             answer = str(data["answer"]).strip()
-        except (ValueError, KeyError, TypeError):
+        elif text:
+            transcript, answer = "", text
+        else:
             raise RelayError(502, "upstream_bad_response", "AI 回傳格式異常")
         if not answer:
             raise RelayError(502, "upstream_bad_response", "AI 沒有回答")
