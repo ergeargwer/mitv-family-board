@@ -99,10 +99,11 @@ class MainActivity : AppCompatActivity() {
         val cardInputSource = findViewById<View>(R.id.cardInputSource)
         val cardMessageBoard = findViewById<View>(R.id.cardMessageBoard)
         val cardAskAiSetup = findViewById<View>(R.id.cardAskAiSetup)
+        val cardAskMia = findViewById<View>(R.id.cardAskMia)
         val btnRefresh = findViewById<Button>(R.id.btnRefresh)
         val btnSettings = findViewById<Button>(R.id.btnSettings)
 
-        listOf(cardYoutube, cardAirScreen, cardInputSource, cardMessageBoard, cardAskAiSetup).forEach { tile ->
+        listOf(cardYoutube, cardAirScreen, cardInputSource, cardMessageBoard, cardAskAiSetup, cardAskMia).forEach { tile ->
             tile.setOnFocusChangeListener { v, hasFocus ->
                 val scale = if (hasFocus) 1.05f else 1.0f
                 v.animate().scaleX(scale).scaleY(scale).setDuration(120).start()
@@ -117,6 +118,9 @@ class MainActivity : AppCompatActivity() {
         }
         cardAskAiSetup.setOnClickListener {
             startActivity(Intent(this, AskAiActivity::class.java))
+        }
+        cardAskMia.setOnClickListener {
+            startActivity(Intent(this, AskMiaActivity::class.java))
         }
 
         btnRefresh.setOnClickListener { syncMessages(showToastOnResult = true) }

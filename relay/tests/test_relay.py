@@ -169,6 +169,55 @@ class RelayTest(unittest.TestCase):
         self.assertTrue(health["maps_grounding"])
         self.assertIn("香賓街", health["home_label"])
 
+    def _start_mia_relay(self, wait):
+        tmp = tempfile.mkdtemp()
+        base = self._start_relay({
+            "GEMINI_API_KEY": "test-key", "RELAY_SECRET": "s3cret",
+            "GEMINI_BASE_URL": self.mock_url,
+            "MIA_QUEUE_DIR": tmp, "MIA_WAIT_SECONDS": str(wait),
+        })
+        return base, Path(tmp)
+
+    def test_ask_mia_queue_roundtrip(self):
+        base, queue = self._start_mia_relay(wait=5)
+        result = {}
+        def ask():
+            result["r"] = self.call(base, "/ask-mia",
+                                    {"question": "Mia 你好嗎", "history": []})
+        t = threading.Thread(target=ask); t.start()
+        qfile = None
+        for _ in range(50):
+            files = [f for f in queue.glob("*.json") if not f.name.endswith(".answer.json")]
+            if files:
+                qfile = files[0]; break
+            time.sleep(0.1)
+        self.assertIsNotNone(qfile)
+        payload = json.loads(qfile.read_text(encoding="utf-8"))
+        self.assertEqual(payload["question"], "Mia 你好嗎")
+        (queue / f"{payload['id']}.answer.json").write_text(
+            json.dumps({"answer": "阿嬤，我是 Mia，我很好。"}, ensure_ascii=False),
+            encoding="utf-8")
+        t.join(timeout=10)
+        status, body = result["r"]
+        self.assertEqual(status, 200)
+        self.assertEqual(body["answer"], "阿嬤，我是 Mia，我很好。")
+        self.assertTrue(body["audio_base64"] and body["mia"] and body["prototype"])
+        self.assertEqual(list(queue.glob("*.json")), [])  # 已清理
+
+    def test_ask_mia_timeout_then_poll(self):
+        base, queue = self._start_mia_relay(wait=1)
+        status, body = self.call(base, "/ask-mia", {"question": "在嗎", "history": []})
+        self.assertEqual((status, body["status"]), (202, "pending"))
+        qid = body["id"]
+        status, body = self.call(base, f"/ask-mia/{qid}")
+        self.assertEqual(status, 202)
+        (queue / f"{qid}.answer.json").write_text(
+            json.dumps({"answer": "我在喔。"}, ensure_ascii=False), encoding="utf-8")
+        status, body = self.call(base, f"/ask-mia/{qid}")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["answer"], "我在喔。")
+        self.assertTrue(body["audio_base64"])
+
     def test_wrong_secret(self):
         status, body = self.call(self.base, "/ask", {"question": "hi"}, secret="wrong")
         self.assertEqual((status, body["error"]["code"]), (401, "unauthorized"))

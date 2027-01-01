@@ -166,7 +166,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 小功能列：iPhone 鏡像、問 AI、阿嬤留言板 -->
+    <!-- 小功能列：iPhone 鏡像、問 AI、阿嬤留言板、問 Mia（原型） -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="92dp"
@@ -266,6 +266,7 @@
             android:id="@+id/cardMessageBoard"
             android:layout_width="0dp"
             android:layout_height="match_parent"
+            android:layout_marginEnd="14dp"
             android:layout_weight="1"
             android:background="@drawable/bg_tile_board"
             android:clickable="true"
@@ -273,6 +274,7 @@
             android:gravity="center"
             android:nextFocusUp="@id/cardInputSource"
             android:nextFocusLeft="@id/cardAskAiSetup"
+            android:nextFocusRight="@id/cardAskMia"
             android:orientation="horizontal"
             android:padding="12dp">
 
@@ -302,6 +304,49 @@
                     android:layout_height="wrap_content"
                     android:text="查看全部留言"
                     android:textColor="#BBF7D0"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/cardAskMia"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@drawable/bg_tile_mia"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:nextFocusUp="@id/cardInputSource"
+            android:nextFocusLeft="@id/cardMessageBoard"
+            android:orientation="horizontal"
+            android:padding="12dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="🌙"
+                android:textSize="28sp" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="問 Mia"
+                    android:textColor="#FFFFFF"
+                    android:textSize="19sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="原型測試"
+                    android:textColor="#DDD6FE"
                     android:textSize="12sp" />
             </LinearLayout>
         </LinearLayout>

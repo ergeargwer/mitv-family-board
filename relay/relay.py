@@ -5,6 +5,9 @@
 - POST /ask  {audio_base64, audio_mime_type?, history[]} 或 {question, history[]}
              -> {transcript, answer, audio_base64(wav), audio_mime_type}
 - GET  /health -> {ok, key_configured, secret_configured, model, tts_model}
+- POST /ask-mia {question, history[]}（原型）：問題寫入 mia-queue/ 佇列，
+  等 Mia 經 SSH 寫回 <id>.answer.json 後 TTS 回傳；逾時回 202 pending，
+  GET /ask-mia/<id> 可再查。真 Mia 自動喚醒（hook/排程輪詢佇列）尚未接。
 - POST /setup/start（需密語）-> {setup_url, expires_in}：一次性 token，5 分鐘失效
 - GET  /setup?token=...  手機繁中設定頁（貼 Gemini key）
 - POST /setup/submit      驗 token 後寫入 .env 並熱載入，key 不回顯、不寫 log
@@ -32,7 +35,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 # 家的位置基準（用戶 2027-01-01 提供：新北市鶯歌區香賓街，門牌不記錄）。
 # 座標為街道中心約值（Google Maps 查證 2027-01-01），供 Maps grounding 定位；
 # 可用 .env 的 HOME_LAT/HOME_LNG/HOME_LABEL 覆寫。
@@ -110,6 +113,9 @@ class Config:
         self.home_lat = float(get("HOME_LAT", str(HOME_LAT)))
         self.home_lng = float(get("HOME_LNG", str(HOME_LNG)))
         self.max_audio_bytes = int(get("RELAY_MAX_AUDIO_BYTES", str(8 * 1024 * 1024)))
+        # 問 Mia 原型佇列：問題檔與 Mia 回答檔同目錄（<id>.json / <id>.answer.json）
+        self.mia_queue_dir = Path(get("MIA_QUEUE_DIR", str(BASE_DIR / "mia-queue")))
+        self.mia_wait_seconds = float(get("MIA_WAIT_SECONDS", "90"))
         self.upstream_timeout = float(get("RELAY_UPSTREAM_TIMEOUT", "20"))
 
 
@@ -402,6 +408,56 @@ h1{font-size:24px}p{line-height:1.6}</style></head><body>
 </body></html>"""
 
 
+import re as _re
+_MIA_ID_RE = _re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+
+
+def mia_queue_file(cfg, qid):
+    if not _MIA_ID_RE.match(qid or ""):
+        raise RelayError(400, "bad_request", "問題編號格式錯誤")
+    return cfg.mia_queue_dir / f"{qid}.json"
+
+
+def mia_enqueue(cfg, question, history):
+    cfg.mia_queue_dir.mkdir(parents=True, exist_ok=True)
+    qid = time.strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(4)
+    payload = {"id": qid, "question": question, "history": history[-10:],
+               "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+               "source": "tv-ask-mia-prototype", "status": "pending"}
+    tmp = cfg.mia_queue_dir / f".{qid}.tmp"
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, mia_queue_file(cfg, qid))
+    return qid
+
+
+def mia_read_answer(cfg, qid):
+    path = cfg.mia_queue_dir / f"{qid}.answer.json"
+    if not _MIA_ID_RE.match(qid or "") or not path.is_file():
+        return None
+    try:
+        answer = str(json.loads(path.read_text(encoding="utf-8")).get("answer", "")).strip()
+    except (ValueError, OSError):
+        return None
+    return answer or None
+
+
+def mia_wait_answer(cfg, qid, wait_seconds):
+    deadline = time.time() + max(0.0, wait_seconds)
+    while True:
+        answer = mia_read_answer(cfg, qid)
+        if answer is not None or time.time() >= deadline:
+            return answer
+        time.sleep(0.5)
+
+
+def mia_cleanup(cfg, qid):
+    for suffix in (".json", ".answer.json"):
+        try:
+            (cfg.mia_queue_dir / f"{qid}{suffix}").unlink()
+        except OSError:
+            pass
+
+
 def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                  setup_tokens: SetupTokens = None):
     setup_tokens = setup_tokens or SetupTokens()
@@ -443,6 +499,25 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
             if not hmac.compare_digest(given, cfg.secret):
                 raise RelayError(401, "unauthorized", "密語不正確")
 
+        def _send_mia_answer(self, qid, question, answer, start):
+            # Mia 回答原文 TTS（指令不進唸出文本，同 /ask）；TTS 失敗仍回文字
+            try:
+                audio, mime = client.synthesize(answer)
+            except RelayError as e:
+                self._send_json(e.status, {
+                    "transcript": question, "answer": answer,
+                    "audio_base64": None, "mia": True, "prototype": True,
+                    "error": {"code": e.code, "message": e.message}})
+                log_event(event="ask_mia", status=e.status, code=e.code,
+                          duration_ms=int((time.time() - start) * 1000))
+                return
+            self._send_json(200, {
+                "transcript": question, "answer": answer,
+                "audio_base64": base64.b64encode(audio).decode("ascii"),
+                "audio_mime_type": mime, "mia": True, "prototype": True})
+            log_event(event="ask_mia", status=200,
+                      duration_ms=int((time.time() - start) * 1000))
+
         def do_GET(self):
             start = time.time()
             try:
@@ -460,6 +535,19 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                         log_event(event="setup_page", status=403, code="setup_token_invalid",
                                   duration_ms=int((time.time() - start) * 1000))
                     return
+                if parsed.path.startswith("/ask-mia/"):
+                    self._check_secret()
+                    qid = parsed.path[len("/ask-mia/"):]
+                    answer = mia_read_answer(cfg, qid)
+                    if answer is None:
+                        if not mia_queue_file(cfg, qid).is_file():
+                            raise RelayError(404, "not_found", "找不到這個問題")
+                        self._send_json(202, {"status": "pending", "id": qid,
+                                              "message": "Mia 還沒回覆，請稍後再查。"})
+                    else:
+                        mia_cleanup(cfg, qid)
+                        self._send_mia_answer(qid, "", answer, start)
+                    return
                 if parsed.path != "/health":
                     raise RelayError(404, "not_found", "找不到這個路徑")
                 self._send_json(200, {
@@ -471,6 +559,8 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                     "tts_model": cfg.tts_model,
                     "home_label": cfg.home_label,
                     "maps_grounding": True,
+                    "mia_queue": True,
+                    "mia_wait_seconds": cfg.mia_wait_seconds,
                 })
                 log_event(event="health", status=200,
                           duration_ms=int((time.time() - start) * 1000))
@@ -520,6 +610,32 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                     self._send_html(200, SETUP_DONE_PAGE)
                     log_event(event="setup_submit", status=200,
                               duration_ms=int((time.time() - start) * 1000))
+                    return
+                if self.path == "/ask-mia":
+                    self._check_secret()
+                    limiter.check()
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if length <= 0 or length > 65536:
+                        raise RelayError(413, "payload_too_large", "請求內容太大或為空")
+                    try:
+                        body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError):
+                        raise RelayError(400, "bad_request", "JSON 格式錯誤")
+                    question = (body.get("question") or "").strip()
+                    history = body.get("history") or []
+                    if not question or not isinstance(history, list):
+                        raise RelayError(400, "bad_request", "需要 question 文字")
+                    qid = mia_enqueue(cfg, question, history)
+                    answer = mia_wait_answer(cfg, qid, cfg.mia_wait_seconds)
+                    if answer is None:
+                        self._send_json(202, {
+                            "status": "pending", "id": qid, "prototype": True,
+                            "message": "問題已送給 Mia，她還沒回覆，請稍後再問一次或等她回來。"})
+                        log_event(event="ask_mia", status=202, code="pending",
+                                  duration_ms=int((time.time() - start) * 1000))
+                        return
+                    mia_cleanup(cfg, qid)
+                    self._send_mia_answer(qid, question, answer, start)
                     return
                 if self.path != "/ask":
                     raise RelayError(404, "not_found", "找不到這個路徑")
