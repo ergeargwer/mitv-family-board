@@ -55,7 +55,9 @@ class MockGemini(BaseHTTPRequestHandler):
         parts = body["contents"][0]["parts"]
         has_audio = any("inline_data" in p for p in parts)
         answer = {"transcript": "今天天氣好嗎" if has_audio else "你好",
-                  "answer": "阿嬤，今天天氣不錯，適合出去走走，記得帶水喔。"}
+                  "answer": "阿嬤，今天天氣不錯，適合出去走走，記得帶水喔。",
+                  "memory_person": "阿嬤", "memory_kind": "summary",
+                  "memory_summary": "阿嬤問天氣，想出門走走"}
         text = "not json" if MockGemini.mode == "bad_json" else json.dumps(answer, ensure_ascii=False)
         return self._json(200, {
             "candidates": [{"content": {"parts": [{"text": text}]}}],
@@ -89,6 +91,8 @@ class RelayTest(unittest.TestCase):
     @classmethod
     def _start_relay(cls, env):
         env = dict(env, RELAY_BIND="127.0.0.1", RELAY_PORT="0")
+        env.setdefault("MEMORY_FILE",
+                       str(Path(tempfile.mkdtemp()) / "memory.json"))
         cfg = relay.Config(environ=env, env_file=Path("/nonexistent/.env"))
         server = ThreadingHTTPServer(("127.0.0.1", 0),
                                      relay.make_handler(cfg, relay.RateLimiter(20, 200),
@@ -217,6 +221,60 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["answer"], "我在喔。")
         self.assertTrue(body["audio_base64"])
+
+    def test_memory_summary_saved_and_recalled(self):
+        tmp = Path(tempfile.mkdtemp()) / "memory.json"
+        base = self._start_relay({
+            "GEMINI_API_KEY": "test-key", "RELAY_SECRET": "s3cret",
+            "GEMINI_BASE_URL": self.mock_url, "MEMORY_FILE": str(tmp)})
+        status, _ = self.call(base, "/ask", {"question": "今天天氣好嗎，我想去公園", "history": []})
+        self.assertEqual(status, 200)
+        entries = json.loads(tmp.read_text(encoding="utf-8"))
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["person"], "阿嬤")
+        self.assertEqual(entries[0]["kind"], "summary")
+        self.assertEqual(entries[0]["summary"], "阿嬤問天氣，想出門走走")
+        # 只存摘要不存原文：檔案不得含問題原文
+        self.assertNotIn("我想去公園", tmp.read_text(encoding="utf-8"))
+        self.assertEqual(stat.S_IMODE(os.stat(tmp).st_mode), 0o600)
+        # 第二次問答帶入記憶上下文
+        status, _ = self.call(base, "/ask", {"question": "那我帶水好嗎", "history": []})
+        self.assertEqual(status, 200)
+        parts = MockGemini.last_ask_body["contents"][0]["parts"]
+        joined = "".join(p.get("text", "") for p in parts)
+        self.assertIn("先前記憶摘要", joined)
+        self.assertIn("阿嬤問天氣，想出門走走", joined)
+        status, health = self.call(base, "/health")
+        self.assertTrue(health["memory"])
+        self.assertEqual(health["memory_retention_days"], 90)
+        # 清除端點（需密語）
+        status, _ = self.call(base, "/memory/clear", {}, secret="wrong")
+        self.assertEqual(status, 401)
+        status, body = self.call(base, "/memory/clear", {})
+        self.assertEqual((status, body["cleared"]), (200, 1))
+        self.assertEqual(json.loads(tmp.read_text(encoding="utf-8")), [])
+
+    def test_memory_expiry_preference_and_unknown(self):
+        tmp = Path(tempfile.mkdtemp()) / "memory.json"
+        store = relay.MemoryStore(tmp, retention_days=90)
+        now = 1_800_000_000.0
+        self.assertEqual(store.add("阿嬤", "preference", "阿嬤愛吃鳳梨酥", now=now),
+                         "preference")
+        self.assertEqual(store.add("復忠", "summary", "復忠問週末行程", now=now),
+                         "summary")
+        # 未知不存偏好：降級一般摘要
+        self.assertEqual(store.add("未知", "preference", "某人愛喝咖啡", now=now),
+                         "summary")
+        # 敏感內容不存
+        self.assertIsNone(store.add("阿嬤", "summary", "阿嬤的密碼是某某", now=now))
+        later = now + 91 * 86400
+        ctx = store.context(now=later)
+        self.assertIn("阿嬤愛吃鳳梨酥", ctx)       # 偏好長期保留
+        self.assertNotIn("復忠問週末行程", ctx)     # 摘要 90 天過期
+        self.assertNotIn("某人愛喝咖啡", ctx)       # 降級摘要同樣過期
+        self.assertEqual(store.stats(now=later),
+                         {"entries": 1, "preferences": 1})
+
 
     def test_wrong_secret(self):
         status, body = self.call(self.base, "/ask", {"question": "hi"}, secret="wrong")

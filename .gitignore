@@ -20,3 +20,4 @@ tv-app/local.properties
 !tv-app/debug.keystore
 
 __pycache__/
+relay/memory.json

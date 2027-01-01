@@ -9,6 +9,10 @@
   等 Mia 經 SSH 寫回 <id>.answer.json 後 TTS 回傳；逾時回 202 pending，
   GET /ask-mia/<id> 可再查。真 Mia 自動喚醒已接：hook ask-mia-queue-watch
   每 10 秒輪詢佇列，有新問題喚醒 Mia 回答寫回（2027-01-01 啟用驗證）。
+- 記憶強化（v0.5.0，用戶 2027-01-01 核准）：只存一行摘要不存原文，
+  一般摘要 90 天過期、家人偏好長期、分人標記（阿嬤/復忠/未知，
+  未知不存偏好），存 Mac 本機 memory.json（chmod 600，不上雲）。
+  POST /memory/clear（需密語）清除全部記憶。
 - POST /setup/start（需密語）-> {setup_url, expires_in}：一次性 token，5 分鐘失效
 - GET  /setup?token=...  手機繁中設定頁（貼 Gemini key）
 - POST /setup/submit      驗 token 後寫入 .env 並熱載入，key 不回顯、不寫 log
@@ -36,7 +40,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 # 家的位置基準（用戶 2027-01-01 提供：新北市鶯歌區香賓街，門牌不記錄）。
 # 座標為街道中心約值（Google Maps 查證 2027-01-01），供 Maps grounding 定位；
 # 可用 .env 的 HOME_LAT/HOME_LNG/HOME_LABEL 覆寫。
@@ -61,7 +65,15 @@ SYSTEM_PROMPT = (
     "沒有即時資料時明說是一般提醒。規劃出門時依序說目的地、大概多遠、"
     "怎麼去、要帶什麼，一次只講一個重點。"
     "如果需要長答案，先給結論，最後問要不要說詳細一點。"
-    "請只輸出 JSON：transcript 是你聽到的問題（用繁體中文寫出），answer 是你的回答。"
+    "請只輸出 JSON：transcript 是你聽到的問題（用繁體中文寫出），answer 是你的回答，"
+    "另外附 memory_person、memory_kind、memory_summary 三欄供長期記憶："
+    "memory_person 是說話者身分，通常是阿嬤，對方自稱復忠時填復忠，無法判斷填未知；"
+    "memory_kind 填 preference 或 summary，只有穩定的家人偏好（愛吃什麼、常去哪、"
+    "固定習慣）才填 preference，一般聊天填 summary；"
+    "memory_summary 用一行話摘要這次聊的重點（誰、問什麼、偏好），不要抄原文，"
+    "不要寫密碼、帳號、用藥、財務等敏感細節，沒有值得記的就填空字串。"
+    "若下方附有先前記憶摘要，自然地運用它接話，不要逐條唸出來，"
+    "記憶可能過時，與對方現在說的衝突時以現在說的為準。"
 )
 
 # TTS 指令絕不拼進要唸的文本：拼進 contents 時模型會把
@@ -118,6 +130,10 @@ class Config:
         self.mia_queue_dir = Path(get("MIA_QUEUE_DIR", str(BASE_DIR / "mia-queue")))
         self.mia_wait_seconds = float(get("MIA_WAIT_SECONDS", "90"))
         self.upstream_timeout = float(get("RELAY_UPSTREAM_TIMEOUT", "20"))
+        # 記憶強化：摘要存 Mac 本機，不上雲；可由 .env 停用/改路徑/改保留天數
+        self.memory_enabled = get("MEMORY_ENABLED", "1") not in ("0", "false", "no")
+        self.memory_file = Path(get("MEMORY_FILE", str(BASE_DIR / "memory.json")))
+        self.memory_retention_days = int(get("MEMORY_RETENTION_DAYS", "90"))
 
 
 class RelayError(Exception):
@@ -161,6 +177,120 @@ def pcm_to_wav(pcm: bytes, rate=24000, channels=1, sampwidth=2) -> bytes:
     return buf.getvalue()
 
 
+MEMORY_PERSONS = ("阿嬤", "復忠", "未知")
+# 摘要不得保存的敏感內容（命中即不存；模型端 prompt 亦有指示，雙重把關）
+_MEMORY_SENSITIVE = ("密碼", "password", "token", "api key", "api_key",
+                     "銀行帳號", "身分證", "信用卡", "驗證碼")
+
+
+class MemoryStore:
+    """Gemini 記憶強化（用戶 2027-01-01 核准）：
+
+    只存一行摘要不存原文；一般摘要保留 retention_days 天後自動刪除，
+    家人偏好（preference）長期保留；分人標記阿嬤/復忠/未知，
+    未知身分不存偏好（降級為一般摘要）。存 Mac 本機 JSON（chmod 600），
+    不上雲；用戶可經 POST /memory/clear 或叫 Mia 清除。
+    """
+
+    def __init__(self, path, retention_days=90, max_entries=500):
+        self.path = Path(path)
+        self.retention_days = retention_days
+        self.max_entries = max_entries
+        self.lock = threading.Lock()
+
+    def _load_locked(self, now):
+        entries = []
+        if self.path.is_file():
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    entries = [e for e in data if isinstance(e, dict)]
+            except (ValueError, OSError):
+                entries = []
+        kept = [e for e in entries
+                if not e.get("expires_at") or e["expires_at"] > now]
+        if len(kept) != len(entries):
+            self._save_locked(kept)
+        return kept
+
+    def _save_locked(self, entries):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, self.path)
+        os.chmod(self.path, 0o600)
+
+    def add(self, person, kind, summary, now=None):
+        """存一筆摘要；回傳實際存入的 kind，未存回傳 None。"""
+        now = now or time.time()
+        summary = " ".join(str(summary or "").split())[:120]
+        if len(summary) < 4:
+            return None
+        if any(w in summary.lower() for w in _MEMORY_SENSITIVE):
+            return None
+        person = person if person in MEMORY_PERSONS else "未知"
+        kind = "preference" if kind == "preference" else "summary"
+        if person == "未知" and kind == "preference":
+            kind = "summary"  # 未知不寫入偏好，降級 90 天摘要
+        with self.lock:
+            entries = self._load_locked(now)
+            for e in entries:  # 同人同摘要去重，只更新時間
+                if e.get("person") == person and e.get("summary") == summary:
+                    e["created_at"] = now
+                    if kind == "preference":
+                        e["kind"] = "preference"
+                        e["expires_at"] = None
+                    self._save_locked(entries)
+                    return e["kind"]
+            entries.append({
+                "id": secrets.token_hex(6), "person": person, "kind": kind,
+                "summary": summary, "created_at": now,
+                "expires_at": None if kind == "preference"
+                else now + self.retention_days * 86400,
+            })
+            if len(entries) > self.max_entries:
+                # 先淘汰最舊的一般摘要，偏好最後才淘汰
+                entries.sort(key=lambda e: (e.get("kind") == "preference",
+                                            e.get("created_at", 0)))
+                entries = entries[len(entries) - self.max_entries:]
+            self._save_locked(entries)
+            return kind
+
+    def context(self, now=None, max_entries=40, max_chars=2000):
+        """組給模型的記憶上下文：偏好在前、近期摘要在後，過期自動清。"""
+        now = now or time.time()
+        with self.lock:
+            entries = self._load_locked(now)
+        if not entries:
+            return ""
+        prefs = sorted((e for e in entries if e.get("kind") == "preference"),
+                       key=lambda e: e.get("created_at", 0))
+        sums = sorted((e for e in entries if e.get("kind") != "preference"),
+                      key=lambda e: e.get("created_at", 0))
+        lines = [f"（{e.get('person', '未知')}的偏好）{e['summary']}" for e in prefs]
+        lines += [f"（{e.get('person', '未知')}，"
+                  f"{time.strftime('%m/%d', time.localtime(e.get('created_at', now)))}）"
+                  f"{e['summary']}" for e in sums]
+        text = "\n".join(lines[-max_entries:])
+        return text[-max_chars:]
+
+    def stats(self, now=None):
+        now = now or time.time()
+        with self.lock:
+            entries = self._load_locked(now)
+        return {"entries": len(entries),
+                "preferences": sum(1 for e in entries
+                                   if e.get("kind") == "preference")}
+
+    def clear(self):
+        with self.lock:
+            count = len(self._load_locked(time.time()))
+            self._save_locked([])
+            return count
+
+
+
 class GeminiClient:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -194,8 +324,11 @@ class GeminiClient:
         except (KeyError, IndexError, TypeError):
             raise RelayError(502, "upstream_bad_response", "AI 回傳格式異常")
 
-    def ask(self, audio_b64, audio_mime, question, history):
+    def ask(self, audio_b64, audio_mime, question, history, memory_context=""):
         parts = []
+        if memory_context:
+            parts.append({"text": "（先前記憶摘要，只供接話參考，不要逐條唸出）\n"
+                                  + memory_context})
         for turn in history[-10:]:
             role = "阿嬤" if turn.get("role") == "user" else "助手"
             parts.append({"text": f"（先前對話）{role}：{str(turn.get('content',''))[:500]}"})
@@ -216,6 +349,9 @@ class GeminiClient:
                         "properties": {
                             "transcript": {"type": "STRING"},
                             "answer": {"type": "STRING"},
+                            "memory_person": {"type": "STRING"},
+                            "memory_kind": {"type": "STRING"},
+                            "memory_summary": {"type": "STRING"},
                         },
                         "required": ["transcript", "answer"],
                     },
@@ -258,9 +394,13 @@ class GeminiClient:
                 data = json.loads(candidate[start:end + 1])
             except ValueError:
                 data = None
+        memory = {}
         if isinstance(data, dict) and data.get("answer"):
             transcript = str(data.get("transcript", "")).strip()
             answer = str(data["answer"]).strip()
+            memory = {"person": str(data.get("memory_person", "")).strip(),
+                      "kind": str(data.get("memory_kind", "")).strip(),
+                      "summary": str(data.get("memory_summary", "")).strip()}
         elif text:
             transcript, answer = "", text
         else:
@@ -268,7 +408,7 @@ class GeminiClient:
         if not answer:
             raise RelayError(502, "upstream_bad_response", "AI 沒有回答")
         usage = resp.get("usageMetadata", {})
-        return transcript or (question or ""), answer, usage.get("totalTokenCount")
+        return transcript or (question or ""), answer, usage.get("totalTokenCount"), memory
 
     def synthesize(self, text):
         payload = {
@@ -460,8 +600,10 @@ def mia_cleanup(cfg, qid):
 
 
 def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
-                 setup_tokens: SetupTokens = None):
+                 setup_tokens: SetupTokens = None, memory_store=None):
     setup_tokens = setup_tokens or SetupTokens()
+    memory_store = memory_store or MemoryStore(
+        cfg.memory_file, retention_days=cfg.memory_retention_days)
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -561,6 +703,10 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                     "home_label": cfg.home_label,
                     "maps_grounding": True,
                     "mia_queue": True,
+                    "memory": cfg.memory_enabled,
+                    "memory_entries": memory_store.stats()["entries"]
+                    if cfg.memory_enabled else 0,
+                    "memory_retention_days": cfg.memory_retention_days,
                     "mia_wait_seconds": cfg.mia_wait_seconds,
                 })
                 log_event(event="health", status=200,
@@ -610,6 +756,13 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                     cfg.api_key = api_key  # 熱載入，不需重啟
                     self._send_html(200, SETUP_DONE_PAGE)
                     log_event(event="setup_submit", status=200,
+                              duration_ms=int((time.time() - start) * 1000))
+                    return
+                if self.path == "/memory/clear":
+                    self._check_secret()
+                    cleared = memory_store.clear()
+                    self._send_json(200, {"ok": True, "cleared": cleared})
+                    log_event(event="memory_clear", status=200, cleared=cleared,
                               duration_ms=int((time.time() - start) * 1000))
                     return
                 if self.path == "/ask-mia":
@@ -669,8 +822,17 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                 elif not question:
                     raise RelayError(400, "bad_request", "需要 audio_base64 或 question")
 
-                transcript, answer, tokens = client.ask(
-                    audio_b64, audio_mime, question, history)
+                memory_context = memory_store.context() \
+                    if cfg.memory_enabled else ""
+                transcript, answer, tokens, memory = client.ask(
+                    audio_b64, audio_mime, question, history,
+                    memory_context=memory_context)
+                memory_saved = None
+                if cfg.memory_enabled and memory.get("summary"):
+                    # 只存一行摘要不存原文；log 只記 kind 不記摘要內容
+                    memory_saved = memory_store.add(
+                        memory.get("person"), memory.get("kind"),
+                        memory.get("summary"))
                 try:
                     audio, mime = client.synthesize(answer)
                 except RelayError as e:
@@ -682,6 +844,7 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                         "error": {"code": e.code, "message": e.message},
                     })
                     log_event(event="ask", status=e.status, code=e.code, tokens=tokens,
+                              memory_saved=memory_saved,
                               duration_ms=int((time.time() - start) * 1000))
                     return
                 self._send_json(200, {
@@ -691,6 +854,7 @@ def make_handler(cfg: Config, limiter: RateLimiter, client: GeminiClient,
                     "audio_mime_type": mime,
                 })
                 log_event(event="ask", status=200, tokens=tokens,
+                          memory_saved=memory_saved,
                           duration_ms=int((time.time() - start) * 1000))
             except RelayError as e:
                 payload = {"error": {"code": e.code, "message": e.message}}

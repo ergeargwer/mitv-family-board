@@ -30,4 +30,5 @@
 ## 注意
 
 - 模型名以規格查證值為預設（`gemini-3.1-flash-lite`／`gemini-3.8-flash-lite-tts`），可用 .env 覆寫；真實 Gemini 呼叫尚未實測（NOT VERIFIED），部署後以一句合成語音打 `/ask` 驗證。
-- Log 只記時間/耗時/token/成敗，不記問答全文；對話不保存。
+- Log 只記時間/耗時/token/成敗，不記問答全文。
+- 記憶強化（v0.5.0，用戶 2027-01-01 核准）：只存一行摘要不存原文，一般摘要 90 天過期、家人偏好長期、分人標記（阿嬤/復忠/未知，未知不存偏好），存 Mac 本機 `~/ask-ai-relay/memory.json`（chmod 600，不上雲、不進 repo）。`POST /memory/clear`（需密語）清除全部；.env 可設 `MEMORY_ENABLED=0` 停用、`MEMORY_RETENTION_DAYS` 改保留天數。
