@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.util.Base64
 import android.view.Gravity
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -107,10 +108,11 @@ class AskAiActivity : AppCompatActivity() {
             setOnClickListener { startAsk() }
         }
         btnSetup = Button(this).apply {
-            text = "設定"
-            textSize = 20f
+            text = "⚙"
+            textSize = 28f
             isFocusable = true
-            setPadding(dp(24), dp(16), dp(24), dp(16))
+            contentDescription = "設定"
+            setPadding(dp(16), dp(8), dp(16), dp(8))
             setOnClickListener {
                 startActivity(Intent(this@AskAiActivity, AskAiSetupActivity::class.java))
             }
@@ -122,9 +124,14 @@ class AskAiActivity : AppCompatActivity() {
             setPadding(dp(24), dp(16), dp(24), dp(16))
             setOnClickListener { finish() }
         }
-        row.addView(btnAsk); row.addView(btnSetup); row.addView(btnExit)
+        row.addView(btnAsk); row.addView(btnExit)
         root.addView(row)
-        setContentView(root)
+        val frame = FrameLayout(this)
+        frame.addView(root)
+        frame.addView(btnSetup, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END).apply { setMargins(0, dp(24), dp(32), 0) })
+        setContentView(frame)
         btnAsk.requestFocus()
     }
 
