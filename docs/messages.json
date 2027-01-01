@@ -1,7 +1,14 @@
 {
   "version": 1,
-  "updatedAt": "2027-01-01T07:37:56.622Z",
+  "updatedAt": "2027-01-01T11:52:08.845Z",
   "messages": [
+    {
+      "id": "msg_1798804328331_1o9d",
+      "text": "",
+      "image": "images/1798804326107_vhxpm.jpg",
+      "createdAt": "2027-01-01T11:52:08.331Z",
+      "pinned": false
+    },
     {
       "id": "msg_1798789075710_s4m3",
       "text": "1/11下午心臟科回診",
