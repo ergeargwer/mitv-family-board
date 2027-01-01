@@ -7,7 +7,8 @@
 - GET  /health -> {ok, key_configured, secret_configured, model, tts_model}
 - POST /ask-mia {question, history[]}（原型）：問題寫入 mia-queue/ 佇列，
   等 Mia 經 SSH 寫回 <id>.answer.json 後 TTS 回傳；逾時回 202 pending，
-  GET /ask-mia/<id> 可再查。真 Mia 自動喚醒（hook/排程輪詢佇列）尚未接。
+  GET /ask-mia/<id> 可再查。真 Mia 自動喚醒已接：hook ask-mia-queue-watch
+  每 10 秒輪詢佇列，有新問題喚醒 Mia 回答寫回（2027-01-01 啟用驗證）。
 - POST /setup/start（需密語）-> {setup_url, expires_in}：一次性 token，5 分鐘失效
 - GET  /setup?token=...  手機繁中設定頁（貼 Gemini key）
 - POST /setup/submit      驗 token 後寫入 .env 並熱載入，key 不回顯、不寫 log
